@@ -12,6 +12,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent
 MARKER = "Демонстрационный материал SAVT Assist для проверки АТС."
+PACK_FILES = {"app": "corpus.json", "scada": "scada.json", "sales": "sales.json"}
 
 
 class DemoImportError(Exception):
@@ -71,13 +72,27 @@ class SavtApi:
             raise DemoImportError(f"{method} {path}: ожидался ответ JSON.") from None
 
 
-def load_corpus():
-    corpus = json.loads((ROOT / "corpus.json").read_text(encoding="utf-8"))
+def load_corpus(pack="app"):
+    corpus = json.loads((ROOT / PACK_FILES[pack]).read_text(encoding="utf-8"))
+    categories = [category["category"] for category in corpus["categories"]]
     articles = [article for category in corpus["categories"] for article in category["articles"]]
     faq = [entry for article in articles for entry in article["faq"]]
     attachments = [article["attachment"] for article in articles if "attachment" in article]
-    if len(articles) != 50 or len(faq) != 150 or not attachments:
+    if pack == "app" and (len(articles) != 50 or len(faq) != 150 or not attachments):
         raise DemoImportError("В пакете должны быть 50 статей, 150 вопросов и PDF-вложения.")
+    if not articles or not faq:
+        raise DemoImportError("Пакет должен содержать статьи и вопросы FAQ.")
+    if len(set(categories)) != len(categories):
+        raise DemoImportError("В пакете повторяются категории.")
+    if any(not name.strip() or len(f"{corpus['prefix']} {name}") > 200 for name in categories):
+        raise DemoImportError("Недопустимое название категории.")
+    for article in articles:
+        description = f"{article['body']}\n\n{MARKER}"
+        if not article["title"].strip() or len(article["title"]) > 500 or len(description) > 5000:
+            raise DemoImportError(f"Недопустимый заголовок или текст статьи «{article['title']}».")
+        for entry in article["faq"]:
+            if not 5 <= len(entry["question"].strip()) <= 2000 or not 1 <= len(entry["answer"].strip()) <= 10000:
+                raise DemoImportError(f"Недопустимая длина текста FAQ «{entry['question']}».")
     if len({article["title"] for article in articles}) != len(articles):
         raise DemoImportError("В пакете повторяются заголовки статей.")
     if len({entry["question"] for entry in faq}) != len(faq):
@@ -160,11 +175,12 @@ def main():
     parser = argparse.ArgumentParser(description="Публикация демонстрационных материалов для проверки АТС")
     parser.add_argument("--base-url", default="https://helper.savt.by")
     parser.add_argument("--login", default="admin")
+    parser.add_argument("--pack", choices=PACK_FILES, default="app", help="app — приложение, scada — автоматика, sales — продажи и сервис")
     parser.add_argument("--publish", action="store_true", help="записать опубликованные материалы на сервер")
     args = parser.parse_args()
 
     try:
-        corpus, articles, faq, attachments = load_corpus()
+        corpus, articles, faq, attachments = load_corpus(args.pack)
         print(f"Пакет проверен: {articles} статей, {faq} вопросов, {attachments} PDF.")
         if not args.publish:
             return 0

@@ -1,3 +1,6 @@
+from typing import Literal
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -65,6 +68,19 @@ class Settings(BaseSettings):
     # Если антивирус недоступен: False — файл принимается, ошибка пишется в лог (чат с файлами
     # не должен ломаться из-за упавшего антивируса); True — загрузка отклоняется (503)
     clamav_fail_closed: bool = False
+
+    ai_provider: Literal["yandex", "aiai"] = "yandex"
+    aiai_api_key: SecretStr = SecretStr("")
+    aiai_base_url: str = "https://api.aiai.by/v1"
+    aiai_model: str = "gemini-2.5-flash-lite"
+    aiai_embedding_model: str = "text-embedding-3-small"
+    aiai_stt_model: str = "nova-3"
+
+    @property
+    def knowledge_index(self) -> str:
+        if self.ai_provider == "aiai":
+            return f"aiai:{self.aiai_embedding_model}"
+        return "yandex:text-search"
 
     yandex_folder_id: str = ""
     yandex_api_key: str = ""

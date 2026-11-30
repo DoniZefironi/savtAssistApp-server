@@ -481,6 +481,7 @@ async def _retrieve_context(
             select(Embedding.content, Embedding.source_type, Embedding.meta)
             .where(
                 Embedding.source_type == "document",
+                Embedding.index_model == settings.knowledge_index,
                 Embedding.meta["cabinet_id"].astext == str(cabinet_id),
                 ~Embedding.source_id.in_(restricted_ids),
             )
@@ -501,6 +502,7 @@ async def _retrieve_context(
             .join(DocumentModel, DocumentModel.id == Embedding.source_id)
             .where(
                 Embedding.source_type == "document",
+                Embedding.index_model == settings.knowledge_index,
                 or_(
                     DocumentModel.project_id.in_(project_ids),
                     DocumentModel.cabinet_id.in_(cabinet_ids),

@@ -6,14 +6,14 @@ import uuid
 import httpx
 
 from app.config import settings
-from app.services import storage_service
+from app.services import aiai_service, storage_service
 
 _BASE = "https://llm.api.cloud.yandex.net/foundationModels/v1"
 
 _client: httpx.AsyncClient | None = None
 
 # Кэш эмбеддингов запросов (одинаковые вопросы не перезапрашиваем)
-_QUERY_CACHE: dict[str, list[float]] = {}
+_QUERY_CACHE: dict[tuple[str, str], list[float]] = {}
 _CACHE_MAX = 500
 
 
@@ -35,14 +35,19 @@ def _headers() -> dict:
 
 
 async def embed_document(text: str) -> list[float]:
+    if settings.ai_provider == "aiai":
+        return await aiai_service.embed(_get_client(), text)
     return await _embed(text, "text-search-doc")
 
 
 async def embed_query(text: str) -> list[float]:
-    key = text.strip().lower()[:200]
+    key = (settings.knowledge_index, text.strip().lower()[:200])
     if key in _QUERY_CACHE:
         return _QUERY_CACHE[key]
-    vec = await _embed(text, "text-search-query")
+    if settings.ai_provider == "aiai":
+        vec = await aiai_service.embed(_get_client(), text)
+    else:
+        vec = await _embed(text, "text-search-query")
     if len(_QUERY_CACHE) >= _CACHE_MAX:
         _QUERY_CACHE.pop(next(iter(_QUERY_CACHE)))
     _QUERY_CACHE[key] = vec
@@ -62,6 +67,8 @@ async def _embed(text: str, model_type: str) -> list[float]:
 
 
 async def complete(system_prompt: str, messages: list[dict]) -> str:
+    if settings.ai_provider == "aiai":
+        return await aiai_service.complete(_get_client(), system_prompt, messages)
     model_uri = f"gpt://{settings.yandex_folder_id}/{settings.yandex_gpt_model}/latest"
 
     yandex_messages = [{"role": "system", "text": system_prompt}]
@@ -100,6 +107,8 @@ async def transcribe_voice(
 ) -> str:
     """Распознаёт голосовое сообщение через Yandex SpeechKit v1.
     Для format="lpcm" обязателен sample_rate_hertz (8000/16000/48000)."""
+    if settings.ai_provider == "aiai":
+        return await aiai_service.transcribe(_get_client(), audio_bytes, format, sample_rate_hertz)
     if not settings.yandex_folder_id or not settings.yandex_api_key:
         raise RuntimeError("Yandex API не настроен")
     client = _get_client()
@@ -142,6 +151,8 @@ async def transcribe_voice_long(
     """Распознаёт длинное голосовое (>1 МБ) через Yandex SpeechKit v2 longRunningRecognize.
     Файл временно загружается в Object Storage, доступ для Yandex даётся через presigned URL
     (бакет остаётся приватным), после распознавания файл удаляется."""
+    if settings.ai_provider == "aiai":
+        return await aiai_service.transcribe(_get_client(), audio_bytes, format, sample_rate_hertz)
     if not settings.yandex_storage_bucket or not settings.yandex_storage_access_key_id:
         raise RuntimeError("Yandex Object Storage не настроен")
 
@@ -206,6 +217,8 @@ async def analyze_image(image_bytes: bytes, prompt: str, mime_type: str = "image
     ответ в choices[0].message.content), и обязательный заголовок OpenAI-Project
     с folder_id — без него запрос отклоняется. Сама YandexGPT картинки не
     понимает, отсюда и сторонняя модель вместо той, что использует complete()."""
+    if settings.ai_provider == "aiai":
+        return await aiai_service.analyze_image(_get_client(), image_bytes, prompt, mime_type)
     if not settings.yandex_folder_id or not settings.yandex_api_key:
         raise RuntimeError("Yandex API не настроен")
 
@@ -246,6 +259,8 @@ async def ocr_image(image_bytes: bytes) -> str:
     """Распознаёт текст на изображении (в т.ч. отсканированной странице PDF)
     через Yandex Vision OCR. Используется для файлов без текстового слоя,
     которые pypdf/python-docx не могут прочитать напрямую."""
+    if settings.ai_provider == "aiai":
+        return await aiai_service.ocr_image(image_bytes)
     resp = await _get_client().post(
         _VISION_URL,
         headers=_headers(),

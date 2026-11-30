@@ -2,6 +2,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import String, and_, case, cast, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.embedding import EMBEDDING_DIM, Embedding
 from app.models.faq_entry import FaqEntry
 from app.models.kb_article_attachment import KbArticleAttachment
@@ -15,6 +16,7 @@ async def knowledge_query_vector(query: str):
 
 def general_knowledge_query(*columns):
     return select(*columns).select_from(Embedding).where(
+        Embedding.index_model == settings.knowledge_index,
         Embedding.source_type.in_(("faq", "kb_article")),
     )
 
@@ -56,6 +58,7 @@ async def retrieve_public_knowledge(session: AsyncSession, query: str) -> list[s
         KbArticleAttachment.file_url == Embedding.meta["file_url"].astext,
         KbArticleAttachment.requires_approval.is_(False),
     ).exists()
+    article_text = func.concat_ws("\n\n", KbArticle.title, KbArticle.content)
     article_chunks = (
         select(
             func.concat(
@@ -66,14 +69,18 @@ async def retrieve_public_knowledge(session: AsyncSession, query: str) -> list[s
         )
         .select_from(Embedding)
         .join(KbArticle, published_article)
-        .where(Embedding.source_type == "kb_article", or_(
-            and_(
-                part == "body",
-                func.btrim(KbArticle.content) != "",
-                func.strpos(func.concat_ws("\n\n", KbArticle.title, KbArticle.content), Embedding.content) > 0,
+        .where(
+            Embedding.index_model == settings.knowledge_index,
+            Embedding.source_type == "kb_article",
+            or_(
+                and_(
+                    part == "body",
+                    func.btrim(KbArticle.content) != "",
+                    func.strpos(article_text, Embedding.content) > 0,
+                ),
+                and_(part == "attachment", public_attachment),
             ),
-            and_(part == "attachment", public_attachment),
-        ))
+        )
     )
     stmt = union_all(whole_records, article_chunks).order_by("distance").limit(8)
     return (await session.execute(stmt)).scalars().all()

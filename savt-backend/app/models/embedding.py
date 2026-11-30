@@ -23,6 +23,9 @@ class Embedding(Base):
     content: Mapped[str] = mapped_column(Text)
     # вектор
     embedding: Mapped[list] = mapped_column(Vector(EMBEDDING_DIM))
+    index_model: Mapped[str] = mapped_column(
+        String(160), server_default="yandex:text-search", index=True,
+    )
     # заголовок источника, cabinet_id и прочее
     meta: Mapped[dict] = mapped_column(JSONB, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(

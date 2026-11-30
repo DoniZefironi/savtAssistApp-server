@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.background import spawn
 from app.models.document import Document
+from app.config import settings
 from app.models.embedding import Embedding
 from app.models.faq_entry import FaqEntry
 from app.models.kbarticle import KbArticle
@@ -442,6 +443,7 @@ async def _replace_chunks(
         delete(Embedding).where(
             Embedding.source_type == source_type,
             Embedding.source_id == source_id,
+            Embedding.index_model == settings.knowledge_index,
         )
     )
     for i, ((chunk, meta), vector) in enumerate(zip(rows, vectors, strict=True)):
@@ -451,6 +453,7 @@ async def _replace_chunks(
             chunk_index=i,
             content=chunk,
             embedding=vector,
+            index_model=settings.knowledge_index,
             meta=meta,
         ))
     await session.flush()
@@ -618,7 +621,9 @@ async def reindex_all(
 
     if not force:
         rows = (await session.execute(
-            select(Embedding.source_type, Embedding.source_id, Embedding.meta)
+            select(Embedding.source_type, Embedding.source_id, Embedding.meta).where(
+                Embedding.index_model == settings.knowledge_index,
+            )
         )).all()
         # Смешанный индекс КБ и материалы со сбоем извлечения пересчитываем без force.
         already = {
