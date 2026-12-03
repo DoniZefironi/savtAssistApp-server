@@ -11,7 +11,7 @@ from app.models.embedding import Embedding
 from app.models.message import Message
 from app.services import yandex_service
 from app.services.chat_service import chat_summary_dict
-from app.services.knowledge_search import general_knowledge_query, knowledge_query_vector
+from app.services.knowledge_search import general_knowledge_query, knowledge_distance, knowledge_query_vector
 from app.services.realtime_events import publish_chat_updated, publish_message_created
 
 _BOT_NAME = "Ася"
@@ -452,7 +452,7 @@ async def _retrieve_context(
 ) -> list[dict]:
     from sqlalchemy import or_
     from app.models.document import Document as DocumentModel
-    vec = await knowledge_query_vector(query)
+    distance = knowledge_distance(await knowledge_query_vector(query))
 
     # Подзапрос: ID документов с ограниченным или служебным доступом (не давать боту).
     # is_internal сюда попадает для подстраховки — сами эмбеддинги для таких
@@ -465,7 +465,7 @@ async def _retrieve_context(
     # Общий пул: только FAQ и KB (без документов конкретных ШУ/проектов)
     general_stmt = (
         general_knowledge_query(Embedding.content, Embedding.source_type, Embedding.meta)
-        .order_by(Embedding.embedding.op("<=>")(vec))
+        .order_by(distance)
         .limit(k)
     )
 
@@ -485,7 +485,7 @@ async def _retrieve_context(
                 Embedding.meta["cabinet_id"].astext == str(cabinet_id),
                 ~Embedding.source_id.in_(restricted_ids),
             )
-            .order_by(Embedding.embedding.op("<=>")(vec))
+            .order_by(distance)
             .limit(_SCOPED_DOCS_LIMIT)
         )
         cabinet_rows = (await session.execute(cabinet_stmt)).all()
@@ -509,7 +509,7 @@ async def _retrieve_context(
                 ),
                 ~Embedding.source_id.in_(restricted_ids),
             )
-            .order_by(Embedding.embedding.op("<=>")(vec))
+            .order_by(distance)
             .limit(_SCOPED_DOCS_LIMIT)
         )
         project_rows = (await session.execute(project_stmt)).all()

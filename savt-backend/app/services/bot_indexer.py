@@ -401,6 +401,7 @@ async def _extract_text(file_url: str) -> str:
 # поэтому индексация берёт около 5 в секунду
 _EMBED_PAUSE_SECONDS = 0.2
 _KB_INDEX_LOCK_NAMESPACE = 7303
+_INDEX_LOCK_NAMESPACES = {"kb_article": _KB_INDEX_LOCK_NAMESPACE, "faq": 7304, "document": 7305}
 
 
 async def _release_connection(session: AsyncSession) -> None:
@@ -424,6 +425,11 @@ async def _upsert_chunks(
     await _release_connection(session)
     rows = [(chunk, meta) for chunk in chunks]
     vectors = await _embed_chunks(rows)
+    await _lock_index_source(session, source_type, source_id)
+    if source_type == "document" and not await session.scalar(
+        select(Document.id).where(Document.id == source_id, Document.is_internal.is_(False))
+    ):
+        return
     await _replace_chunks(session, source_type, source_id, rows, vectors)
 
 
@@ -431,7 +437,8 @@ async def _embed_chunks(rows: list[tuple[str, dict]]) -> list[list[float]]:
     vectors = []
     for chunk, _ in rows:
         vectors.append(await yandex_service.embed_document(chunk))
-        await asyncio.sleep(_EMBED_PAUSE_SECONDS)
+        if settings.effective_embedding_provider != "local":
+            await asyncio.sleep(_EMBED_PAUSE_SECONDS)
     return vectors
 
 
@@ -452,17 +459,31 @@ async def _replace_chunks(
             source_id=source_id,
             chunk_index=i,
             content=chunk,
-            embedding=vector,
+            embedding=None if settings.effective_embedding_provider == "local" else vector,
+            embedding_e5=vector if settings.effective_embedding_provider == "local" else None,
             index_model=settings.knowledge_index,
             meta=meta,
         ))
     await session.flush()
 
 
+async def _lock_index_source(session: AsyncSession, source_type: str, source_id: int) -> None:
+    await session.execute(select(func.pg_advisory_xact_lock(_INDEX_LOCK_NAMESPACES[source_type], source_id)))
+
+
 
 async def index_faq_entry(session: AsyncSession, entry: FaqEntry) -> None:
-    text = f"Вопрос: {entry.question}\nОтвет: {entry.answer}"
-    await _upsert_chunks(session, "faq", entry.id, _chunks(text), {"title": entry.question})
+    entry_id, question, answer = entry.id, entry.question, entry.answer
+    text = f"Вопрос: {question}\nОтвет: {answer}"
+    rows = [(chunk, {"title": question}) for chunk in _chunks(text)]
+    await _release_connection(session)
+    vectors = await _embed_chunks(rows)
+    await _lock_index_source(session, "faq", entry_id)
+    current = (await session.execute(
+        select(FaqEntry.question, FaqEntry.answer).where(FaqEntry.id == entry_id)
+    )).one_or_none()
+    if current == (question, answer):
+        await _replace_chunks(session, "faq", entry_id, rows, vectors)
 
 
 async def index_kb_article(session: AsyncSession, article: KbArticle) -> None:
@@ -486,7 +507,7 @@ async def index_kb_article(session: AsyncSession, article: KbArticle) -> None:
 
     vectors = await _embed_chunks(rows)
     # Пока извлекали текст, мог завершиться более новый прогон или измениться статья.
-    await session.execute(select(func.pg_advisory_xact_lock(_KB_INDEX_LOCK_NAMESPACE, article_id)))
+    await _lock_index_source(session, "kb_article", article_id)
     current = (await session.execute(
         select(KbArticle.title, KbArticle.content).where(KbArticle.id == article_id)
     )).one_or_none()
@@ -607,7 +628,7 @@ async def reindex_all(
     """Индексирует только ещё не проиндексированные записи.
     force=True — переиндексирует всё (старое поведение).
 
-    scope — что индексировать: "all" (по умолчанию), "faq", "kb_article" или
+    scope — что индексировать: "all" (по умолчанию), "knowledge" (FAQ и КБ), "faq", "kb_article" или
     "document". project_id имеет смысл только вместе с scope="document" (или
     "all") — ограничивает документы этим проектом и его дочерними/ШУ, как и
     видит их бот в чате проекта; для FAQ/статей КБ (они не привязаны к
@@ -634,10 +655,10 @@ async def reindex_all(
     else:
         already = set()
 
-    if scope in ("all", "faq"):
+    if scope in ("all", "knowledge", "faq"):
         await _reindex_model(session, FaqEntry, "faq", index_faq_entry, already, stats, "FAQ")
 
-    if scope in ("all", "kb_article"):
+    if scope in ("all", "knowledge", "kb_article"):
         await _reindex_model(session, KbArticle, "kb_article", index_kb_article, already, stats, "статьи КБ")
 
     if scope in ("all", "document"):

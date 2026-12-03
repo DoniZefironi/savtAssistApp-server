@@ -20,7 +20,9 @@ _ANSWER_STAGES = {
     "retrieve_public_knowledge": "index_search",
     "_generate_grounded_answer": "generation",
 }
-_PROVIDER_STATUS = re.compile(r"(?:AIAI\.BY вернул HTTP|Yandex (?:embed|complete)) ([1-5][0-9]{2})\b")
+_PROVIDER_STATUS = re.compile(
+    r"(?:AIAI\.BY вернул HTTP|Вайбкод вернул HTTP|Yandex (?:embed|complete)) ([1-5][0-9]{2})\b"
+)
 
 
 router = APIRouter(

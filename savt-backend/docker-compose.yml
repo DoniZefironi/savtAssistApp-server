@@ -45,6 +45,7 @@ services:
     volumes:
       - ./uploads:/code/uploads
       - ./firebase-credentials.json:/code/firebase-credentials.json:ro
+      - ./models:/code/models
       - project_folders:/mnt/projects
     depends_on:
       db:

@@ -9,8 +9,8 @@ from app.services.bot_indexer import reindex_all
 
 
 async def main(force: bool) -> int:
-    if settings.ai_provider != "aiai" or not settings.aiai_api_key.get_secret_value().strip():
-        raise SystemExit("Задайте AI_PROVIDER=aiai и AIAI_API_KEY")
+    if settings.effective_embedding_provider != "aiai" or not settings.aiai_api_key.get_secret_value().strip():
+        raise SystemExit("Задайте EMBEDDING_PROVIDER=aiai и AIAI_API_KEY")
     try:
         async with AsyncSessionLocal() as session:
             stats = await reindex_all(session, force=force)

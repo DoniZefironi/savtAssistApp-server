@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     clamav_fail_closed: bool = False
 
     ai_provider: Literal["yandex", "aiai"] = "yandex"
+    embedding_provider: Literal["yandex", "aiai", "local"] | None = None
+    local_e5_model_dir: str = "/code/models/multilingual-e5-small"
+    local_e5_threads: int = 2
     aiai_api_key: SecretStr = SecretStr("")
     aiai_base_url: str = "https://api.aiai.by/v1"
     aiai_model: str = "gemini-2.5-flash-lite"
@@ -77,8 +80,14 @@ class Settings(BaseSettings):
     aiai_stt_model: str = "nova-3"
 
     @property
+    def effective_embedding_provider(self) -> str:
+        return self.embedding_provider or self.ai_provider
+
+    @property
     def knowledge_index(self) -> str:
-        if self.ai_provider == "aiai":
+        if self.effective_embedding_provider == "local":
+            return "local:intfloat/multilingual-e5-small"
+        if self.effective_embedding_provider == "aiai":
             return f"aiai:{self.aiai_embedding_model}"
         return "yandex:text-search"
 
@@ -124,6 +133,9 @@ class Settings(BaseSettings):
 
     telemetry_webhook_secret: str = ""
     telephony_api_secret: str = ""
+    telephony_generation_provider: Literal["default", "vibecode"] = "default"
+    telephony_vibecode_api_key: SecretStr = SecretStr("")
+    telephony_vibecode_model: str = "bitrix/bitrixgpt-5.5"
 
     telemetry_history_retention_days: int = 14
 

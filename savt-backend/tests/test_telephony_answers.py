@@ -2,11 +2,13 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from app.config import settings
-from app.models.embedding import EMBEDDING_DIM, Embedding
+from app.models.embedding import E5_EMBEDDING_DIM, EMBEDDING_DIM, Embedding
 from app.models.faq_category import FaqCategory
 from app.models.faq_entry import FaqEntry
 from app.models.kb_article_attachment import KbArticleAttachment
@@ -18,8 +20,10 @@ from app.services import bot_indexer, yandex_service
 PATH = "/internal/telephony/answer-question"
 HEADERS = {"X-Telephony-Secret": "sip-test-secret"}
 QUESTION = "Где найти инструкцию по подключению шкафа?"
+FAQ_VARIANT = "Где посмотреть инструкцию по подключению шкафа?"
 ANSWER = "Инструкция находится в разделе «Документы» приложения."
 VECTOR = [1.0] + [0.0] * (EMBEDDING_DIM - 1)
+E5_VECTOR = [1.0] + [0.0] * (E5_EMBEDDING_DIM - 1)
 
 
 def _model_answer(answer, evidence=ANSWER):
@@ -98,12 +102,94 @@ async def test_exact_faq_for_telephony_does_not_require_embeddings(api, db_sessi
 
     response = await api.post(
         PATH, headers=HEADERS,
-        json={"question": "ПОЧЕМУ АВАРИЯ осталась активной после квитирования"},
+        json={"question": "ПОЧЕМУ АВАРИЯ осталась активной после квитирования\n\nКонтекст для уточнений: ошибка F777"},
     )
 
     assert response.status_code == 200
     assert response.json() == {"status": "answered", "answer": answer}
     ai.embed.assert_not_awaited()
+    ai.complete.assert_not_awaited()
+
+
+async def test_local_reindex_preserves_cloud_vectors_and_can_be_repeated(api, db_session, ai, monkeypatch):
+    await _faq(db_session)
+    article, _ = await _index_public_file(db_session, monkeypatch)
+    monkeypatch.setattr(settings, "embedding_provider", "local")
+    monkeypatch.setattr(yandex_service, "embed_document", AsyncMock(return_value=E5_VECTOR))
+    ai.embed.return_value = E5_VECTOR
+
+    first = await bot_indexer.reindex_all(db_session, scope="knowledge")
+    second = await bot_indexer.reindex_all(db_session, scope="knowledge")
+
+    assert first == {"faq": 1, "kb_article": 1, "document": 0, "skipped": 0, "failed": 0}
+    assert second["skipped"] == 2 and second["failed"] == 0
+    embeddings = (await db_session.scalars(select(Embedding))).all()
+    assert len(embeddings) == 6
+    assert sum(row.embedding is not None and len(row.embedding) == 256 for row in embeddings) == 3
+    assert sum(row.embedding_e5 is not None and len(row.embedding_e5) == 384 for row in embeddings) == 3
+    assert any(row.source_id == article.id and row.meta.get("kb_part") == "attachment"
+               and row.embedding_e5 is not None for row in embeddings)
+
+    response = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
+    assert response.json() == {"status": "answered", "answer": ANSWER}
+    ai.embed.assert_awaited_once_with(FAQ_VARIANT)
+
+    monkeypatch.setattr(settings, "embedding_provider", "yandex")
+    ai.embed.return_value = VECTOR
+    rolled_back = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
+    assert rolled_back.json() == response.json()
+
+
+@pytest.mark.parametrize("asked", [
+    "Что означает код F743?",
+    "Что за ошибка F7431?",
+    "Что означает F743 у модели ATV3200?",
+    "Какие сведения доступны для шкафа 25_125_23?",
+])
+async def test_hybrid_search_rejects_missing_or_partial_identifiers(api, db_session, ai, asked):
+    await _kb(db_session, content="В шкафу 25_125_2 с приводом ATV320 указан код F743-2.")
+
+    response = await api.post(PATH, headers=HEADERS, json={"question": asked})
+
+    assert response.json() == {"status": "needs_operator", "answer": None}
+    ai.complete.assert_not_awaited()
+
+
+async def test_technical_answer_requires_supported_code_in_quoted_evidence(api, db_session, ai):
+    evidence = "Код F743-2 означает срабатывание защиты."
+    other = "Для обслуживания требуется инструкция."
+    await _kb(db_session, content=f"{evidence} {other}")
+    ai.complete.side_effect = [_model_answer(evidence, evidence), _model_answer(other, other)]
+
+    request = {"question": "Объясните ошибку f743-2."}
+    success = await api.post(PATH, headers=HEADERS, json=request)
+    ungrounded = await api.post(PATH, headers=HEADERS, json=request)
+
+    assert success.json() == {"status": "answered", "answer": evidence}
+    assert ungrounded.json() == {"status": "needs_operator", "answer": None}
+
+
+async def test_telephony_can_use_vibecode_without_changing_other_generation(api, db_session, ai, monkeypatch):
+    evidence = "Квитирование отмечает просмотр сообщения."
+    await _kb(db_session, content=evidence)
+    monkeypatch.setattr(settings, "telephony_generation_provider", "vibecode")
+    monkeypatch.setattr(settings, "telephony_vibecode_api_key", SecretStr("vibe-test-key"))
+
+    def handle(request):
+        assert str(request.url) == "https://vibecode.bitrix24.tech/v1/chat/completions"
+        assert request.headers["X-Api-Key"] == "vibe-test-key"
+        payload = json.loads(request.content)
+        assert payload["stream"] is False
+        assert evidence in payload["messages"][1]["content"]
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": _model_answer(evidence, evidence)}}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(yandex_service, "_get_client", lambda: client)
+        response = await api.post(PATH, headers=HEADERS, json={"question": "Что значит квитирование?"})
+
+    assert response.json() == {"status": "answered", "answer": evidence}
     ai.complete.assert_not_awaited()
 
 
@@ -127,20 +213,25 @@ async def test_exact_phone_faq_does_not_bypass_checks_for_unsafe_matches(api, db
 
     response = await api.post(PATH, headers=HEADERS, json={"question": asked})
 
-    assert response.status_code == 503
-    ai.embed.assert_awaited_once_with(asked)
+    if source in ("ambiguous", "formatted"):
+        assert response.json() == {"status": "needs_operator", "answer": None}
+        ai.embed.assert_not_awaited()
+    else:
+        assert response.status_code == 503
+        ai.embed.assert_awaited_once_with(asked)
+    ai.complete.assert_not_awaited()
 
 
 async def test_answers_from_the_current_published_faq(api, db_session, ai):
     await _faq(db_session)
 
-    response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
+    response = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
 
     assert response.status_code == 200
     assert response.json() == {"status": "answered", "answer": ANSWER}
-    ai.embed.assert_awaited_once_with(QUESTION)
+    ai.embed.assert_awaited_once_with(FAQ_VARIANT)
     prompt = json.loads(ai.complete.call_args.args[1][0]["text"])
-    assert prompt == {"question": QUESTION, "materials": [f"FAQ: {QUESTION}\n{ANSWER}"]}
+    assert prompt == {"question": FAQ_VARIANT, "materials": [f"FAQ: {QUESTION}\n{ANSWER}"]}
 
 
 async def test_phone_prompt_explains_where_to_find_app_sections(api, db_session, ai):
@@ -150,13 +241,26 @@ async def test_phone_prompt_explains_where_to_find_app_sections(api, db_session,
     )
     ai.complete.return_value = _model_answer(answer)
 
-    response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
+    response = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
 
     assert response.status_code == 200
     assert response.json() == {"status": "answered", "answer": answer}
     system = ai.complete.call_args.args[0]
     assert "явно назови мобильное приложение Savt Assist" in system
     assert "Упоминай приложение только когда ответ" in system
+
+
+async def test_exact_phone_faq_names_the_app_without_generation(api, db_session, ai):
+    await _faq(db_session)
+
+    response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
+
+    assert response.json() == {
+        "status": "answered",
+        "answer": "Инструкция находится в разделе «Документы» мобильного приложения Savt Assist.",
+    }
+    ai.embed.assert_not_awaited()
+    ai.complete.assert_not_awaited()
 
 
 @pytest.mark.parametrize("question", [
@@ -339,7 +443,7 @@ async def test_search_or_model_failure_returns_5xx(api, db_session, ai, stage, c
     await _faq(db_session)
     getattr(ai, stage).side_effect = RuntimeError("AIAI.BY вернул HTTP 503: внутренние данные")
 
-    response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
+    response = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Не удалось ответить на вопрос"}
@@ -352,7 +456,7 @@ async def test_non_voice_model_output_is_not_confirmed(api, db_session, ai):
     await _faq(db_session)
     ai.complete.return_value = "Первое. Второе. Третье. Четвёртое."
 
-    response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
+    response = await api.post(PATH, headers=HEADERS, json={"question": FAQ_VARIANT})
 
     assert response.status_code == 200
     assert response.json() == {"status": "needs_operator", "answer": None}

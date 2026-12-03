@@ -6,7 +6,7 @@ import uuid
 import httpx
 
 from app.config import settings
-from app.services import aiai_service, storage_service
+from app.services import aiai_service, local_e5, storage_service, vibecode_service
 
 _BASE = "https://llm.api.cloud.yandex.net/foundationModels/v1"
 
@@ -35,16 +35,20 @@ def _headers() -> dict:
 
 
 async def embed_document(text: str) -> list[float]:
-    if settings.ai_provider == "aiai":
+    if settings.effective_embedding_provider == "local":
+        return await local_e5.embed(text, query=False)
+    if settings.effective_embedding_provider == "aiai":
         return await aiai_service.embed(_get_client(), text)
     return await _embed(text, "text-search-doc")
 
 
 async def embed_query(text: str) -> list[float]:
-    key = (settings.knowledge_index, text.strip().lower()[:200])
+    key = (settings.knowledge_index, text.strip())
     if key in _QUERY_CACHE:
         return _QUERY_CACHE[key]
-    if settings.ai_provider == "aiai":
+    if settings.effective_embedding_provider == "local":
+        vec = await local_e5.embed(text, query=True)
+    elif settings.effective_embedding_provider == "aiai":
         vec = await aiai_service.embed(_get_client(), text)
     else:
         vec = await _embed(text, "text-search-query")
@@ -91,6 +95,12 @@ async def complete(system_prompt: str, messages: list[dict]) -> str:
     if not resp.is_success:
         raise RuntimeError(f"Yandex complete {resp.status_code}: {resp.text}")
     return resp.json()["result"]["alternatives"][0]["message"]["text"]
+
+
+async def complete_for_telephony(instructions: str, prompt: str) -> str:
+    if settings.telephony_generation_provider == "vibecode":
+        return await vibecode_service.complete(_get_client(), instructions, prompt)
+    return await complete(instructions, [{"role": "user", "text": prompt}])
 
 
 _STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"

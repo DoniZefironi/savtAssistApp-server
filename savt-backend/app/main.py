@@ -154,6 +154,9 @@ async def lifespan(app: FastAPI):
         logger.warning("Настройки безопасности: %s", problem)
     # пуш-уведомление, инициализируется один раз на процесс
     init_firebase(settings.firebase_credentials_path)
+    if settings.effective_embedding_provider == "local":
+        from app.services import local_e5
+        await local_e5.embed("Проверка готовности индекса", query=True)
 
     # Создаём системного пользователя Ася
     async with AsyncSessionLocal() as session:

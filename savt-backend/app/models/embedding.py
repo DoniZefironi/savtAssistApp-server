@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 EMBEDDING_DIM = 256
+E5_EMBEDDING_DIM = 384
 
 
 class Embedding(Base):
@@ -22,7 +23,8 @@ class Embedding(Base):
     # сам текстовый кусок (для отдачи в GPT как контекст)
     content: Mapped[str] = mapped_column(Text)
     # вектор
-    embedding: Mapped[list] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding: Mapped[list | None] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding_e5: Mapped[list | None] = mapped_column(Vector(E5_EMBEDDING_DIM))
     index_model: Mapped[str] = mapped_column(
         String(160), server_default="yandex:text-search", index=True,
     )

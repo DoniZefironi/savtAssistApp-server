@@ -9,6 +9,7 @@ __pycache__/
 postgres_data/
 .claude
 /firebase-credentials.json
+/models/
 uploads/
 backups/
 certbot-www/
