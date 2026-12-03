@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import select
 
 from app.config import settings
 from app.models.embedding import EMBEDDING_DIM, Embedding
@@ -87,6 +88,47 @@ async def _index_public_file(db_session, monkeypatch):
     await bot_indexer.index_kb_article(db_session, article)
     extract.assert_awaited_once_with(attachment.file_url)
     return article, attachment
+
+
+async def test_exact_faq_for_telephony_does_not_require_embeddings(api, db_session, ai):
+    question = "Почему авария осталась активной после квитирования?"
+    answer = "Квитирование подтверждает просмотр сообщения. Авария остаётся активной."
+    await _faq(db_session, question=question, answer=answer)
+    ai.embed.side_effect = RuntimeError("AIAI.BY вернул HTTP 503")
+
+    response = await api.post(
+        PATH, headers=HEADERS,
+        json={"question": "ПОЧЕМУ АВАРИЯ осталась активной после квитирования"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "answered", "answer": answer}
+    ai.embed.assert_not_awaited()
+    ai.complete.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["unpublished", "different_code", "ambiguous", "formatted"])
+async def test_exact_phone_faq_does_not_bypass_checks_for_unsafe_matches(api, db_session, ai, source):
+    question = "Что означает код Е-36?"
+    answer = "Это сообщение контроллера."
+    await _faq(
+        db_session, question=question, published=source != "unpublished",
+        answer="Подробности: https://example.com/" if source == "formatted" else answer,
+    )
+    if source == "ambiguous":
+        category_id = await db_session.scalar(select(FaqCategory.id))
+        db_session.add(FaqEntry(
+            category_id=category_id, question=question,
+            answer="Это сообщение привода.", is_published=True,
+        ))
+        await db_session.flush()
+    asked = "Что означает код Е36?" if source == "different_code" else question
+    ai.embed.side_effect = RuntimeError("AIAI.BY вернул HTTP 503")
+
+    response = await api.post(PATH, headers=HEADERS, json={"question": asked})
+
+    assert response.status_code == 503
+    ai.embed.assert_awaited_once_with(asked)
 
 
 async def test_answers_from_the_current_published_faq(api, db_session, ai):
@@ -293,14 +335,17 @@ async def test_no_secret_is_rejected_before_search(api, ai):
 
 
 @pytest.mark.parametrize("stage", ["embed", "complete"])
-async def test_search_or_model_failure_returns_5xx(api, db_session, ai, stage):
+async def test_search_or_model_failure_returns_5xx(api, db_session, ai, stage, caplog):
     await _faq(db_session)
-    getattr(ai, stage).side_effect = RuntimeError("Внутренние подробности ошибки")
+    getattr(ai, stage).side_effect = RuntimeError("AIAI.BY вернул HTTP 503: внутренние данные")
 
     response = await api.post(PATH, headers=HEADERS, json={"question": QUESTION})
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Не удалось ответить на вопрос"}
+    assert f"stage={'embedding' if stage == 'embed' else 'generation'}" in caplog.text
+    assert "provider_http=503" in caplog.text
+    assert "внутренние данные" not in caplog.text
 
 
 async def test_non_voice_model_output_is_not_confirmed(api, db_session, ai):

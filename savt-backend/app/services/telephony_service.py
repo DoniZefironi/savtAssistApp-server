@@ -2,10 +2,11 @@ import json
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import Integer, String, and_, literal, select, union_all
+from sqlalchemy import Integer, String, and_, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cabinets import Cabinet
+from app.models.faq_entry import FaqEntry
 from app.models.project import Project
 from app.schemas.telephony import AnswerQuestionOut, ObjectMatchOut, ResolveObjectIn, ResolveObjectOut
 from app.services import yandex_service
@@ -50,6 +51,9 @@ def _searchable(text: str) -> str:
 
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
+_UNSPOKEN_FORMAT = re.compile(r"https?://|www\.|[<>`]|\*\*|\]\(|(?:^|\n)\s*(?:[-*•]|\d+[.)])\s")
+_APP_SECTION = re.compile(r"\bприложени\w*\b", re.IGNORECASE)
+_APP_NAME = re.compile(r"\bSavt\s+Assist\b", re.IGNORECASE)
 _CABINET_CONNECTION_QUESTION = re.compile(
     r"(?=[^.!?]*\b(?:шкаф\w*|шу)\b)[^.!?]*\b(?:как|куда|к\s+чему)\b"
     r"[^.!?]*\b(?:подключ(?:ить|ать|ается)|подсоедин(?:ить|ять|яется))\b",
@@ -104,10 +108,46 @@ async def resolve_object(session: AsyncSession, data: ResolveObjectIn) -> Resolv
     return ResolveObjectOut(status="found", match=ObjectMatchOut.model_validate(matches[0]))
 
 
+def _faq_key(text):
+    # Учитываем произносимые разделители в номерах объектов и кодах ошибок.
+    return func.btrim(func.regexp_replace(
+        func.replace(func.lower(text), "ё", "е"), r"[^[:alnum:]_/-]+", " ", "g",
+    ))
+
+
+async def _exact_faq_answer(session: AsyncSession, question: str) -> str | None:
+    key = _faq_key(question)
+    matches = (await session.scalars(
+        select(FaqEntry.answer).where(
+            FaqEntry.is_published.is_(True),
+            key != "",
+            _faq_key(FaqEntry.question) == key,
+        ).distinct().limit(2)
+    )).all()
+    if len(matches) != 1:
+        return None
+    text = matches[0]
+    answer = " ".join(text.split())
+    if (
+        not 1 <= len(answer) <= 600
+        or not _CYRILLIC.search(answer)
+        or len(_SENTENCE_BREAK.split(answer)) > 3
+        or _UNSPOKEN_FORMAT.search(text)
+        or (_APP_SECTION.search(answer) and not _APP_NAME.search(answer))
+    ):
+        return None
+    return answer
+
+
 async def answer_question(session: AsyncSession, question: str) -> AnswerQuestionOut:
     # Для физического подключения нужна схема конкретного шкафа, которой у АТС нет.
     if _CABINET_CONNECTION_QUESTION.search(question) and not _DOCUMENT_OR_APP_QUESTION.search(question):
         return AnswerQuestionOut(status="needs_operator")
+
+    if answer := await _exact_faq_answer(session, question):
+        return AnswerQuestionOut(status="answered", answer=answer)
+    # Точное чтение FAQ может открыть транзакцию до запроса к провайдеру эмбеддингов.
+    await session.commit()
 
     materials = await retrieve_public_knowledge(session, question)
     if not materials:
@@ -115,6 +155,10 @@ async def answer_question(session: AsyncSession, question: str) -> AnswerQuestio
 
     # Возвращаем соединение в пул до ожидания ответа модели.
     await session.commit()
+    return await _generate_grounded_answer(question, materials)
+
+
+async def _generate_grounded_answer(question: str, materials: list[str]) -> AnswerQuestionOut:
     prompt = json.dumps({"question": question, "materials": materials}, ensure_ascii=False)
     reply = await yandex_service.complete(_VOICE_PROMPT, [{"role": "user", "text": prompt}])
     if _NEEDS_OPERATOR in reply:

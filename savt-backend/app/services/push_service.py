@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections import Counter
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
@@ -85,13 +86,17 @@ async def send_push(
         response = await asyncio.to_thread(messaging.send_each, messages)
         logger.info(f"Push отправлен {user_id}: {response.success_count} успешно, {response.failure_count} ошибок")
 
-        failed = {
-            messages[i].token
-            for i, r in enumerate(response.responses)
-            if not r.success and r.exception and "registration-token-not-registered" in str(r.exception)
-        }
-        if failed:
-            await _drop_dead_tokens(failed)
+        failures = [
+            (message.token, result.exception)
+            for message, result in zip(messages, response.responses)
+            if not result.success
+        ]
+        if failures:
+            reasons = Counter(type(error).__name__ for _, error in failures)
+            logger.warning("FCM отклонил push для пользователя %s: %s", user_id, dict(reasons))
+        dead_tokens = {token for token, error in failures if isinstance(error, messaging.UnregisteredError)}
+        if dead_tokens:
+            await _drop_dead_tokens(dead_tokens)
     except Exception as e:
         logger.error(f"Ошибка отправки push для {user_id}: {e}")
 
