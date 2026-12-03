@@ -3,7 +3,9 @@ FROM python:3.12-slim AS builder
 WORKDIR /code
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --timeout 90 --retries 8 pip==25.3 && \
+    python -m pip install --timeout 90 --retries 8 --resume-retries 8 --prefix=/install -r requirements.txt
 
 FROM python:3.12-slim
 
