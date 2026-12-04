@@ -15,6 +15,7 @@ from app.schemas.cabinet import (
 from app.schemas.telemetry import TelemetryCurrentStateOut
 from app.services.telemetry_service import UserTelemetryService
 from app.services.user_cabinet_service import UserCabinetService
+from app.utils.qr_code import canonical_drive_folder_url
 
 router = APIRouter(prefix="/cabinets", tags=["cabinets"])
 
@@ -116,5 +117,9 @@ async def add_cabinet_by_qr(
     session: AsyncSession = Depends(get_session),
 ):
     service = UserCabinetService(session)
-    result = await service.add_by_qr(user_id=current_user.id, unique_code=payload.parse_unique_code())
+    result = await service.add_by_qr(
+        user_id=current_user.id,
+        unique_code=payload.parse_unique_code(),
+        legacy_qr_url=canonical_drive_folder_url(payload.qr_data),
+    )
     return AddCabinetByQrOut(**result)

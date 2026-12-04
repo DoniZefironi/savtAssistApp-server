@@ -321,6 +321,12 @@ class CabinetRepository(BaseRepository[Cabinet]):
         )
         return result.scalar_one_or_none()
 
+    async def find_by_legacy_qr_url(self, url: str) -> Cabinet | None:
+        result = await self.session.execute(
+            select(Cabinet).where(Cabinet.legacy_qr_url == url, Cabinet.deleted_at.is_(None))
+        )
+        return result.scalar_one_or_none()
+
     # Пользователи с доступом к ШУ — участники проекта, которому принадлежит
     # шкаф (если есть), ОБЪЕДИНЁННЫЕ с теми, у кого прямое владение (UserCabinet,
     # см. app/models/user_cabinet.py). Пользователь, у которого есть оба пути

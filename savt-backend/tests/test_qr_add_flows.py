@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
+from app.core.security import create_access_token
 from app.models.chat import Chat
 from app.models.notification import Notification
 from app.models.user_cabinet import UserCabinet
@@ -48,6 +49,45 @@ def test_cabinet_code_parsed_from_any_format(raw, expected):
 
 
 # --- добавление ШУ по QR ---
+
+async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_user, make_cabinet, tokens):
+    cabinet = await make_cabinet(unique_code="current-qr-code")
+    admin_headers = {"Authorization": f"Bearer {tokens['admin']}"}
+    old_qr_user = await make_user()
+    user_token = create_access_token(user_id=old_qr_user.id, role="user")
+    user_headers = {"Authorization": f"Bearer {user_token}"}
+    folder = "https://drive.google.com/drive/folders/SavtFolderId_123-45"
+    admin_path = f"/admin/cabinets/{cabinet.id}"
+
+    unregistered = await api.post("/cabinets/add-by-qr", json={"qr_data": folder}, headers=user_headers)
+    assert unregistered.status_code == 404
+    forbidden = await api.patch(admin_path, json={"legacy_qr_url": folder}, headers=user_headers)
+    assert forbidden.status_code == 403
+    saved = await api.patch(admin_path, json={"legacy_qr_url": f"{folder}?usp=sharing"}, headers=admin_headers)
+    assert saved.status_code == 200
+    assert saved.json()["legacy_qr_url"] == folder
+
+    wrong_host = folder.replace("drive.google.com", "drive.google.com.example.com")
+    invalid = await api.post("/cabinets/add-by-qr", json={"qr_data": wrong_host}, headers=user_headers)
+    assert invalid.status_code == 404
+    linked = await api.post("/cabinets/add-by-qr", json={"qr_data": f"{folder}/?usp=drive_link"}, headers=user_headers)
+    assert linked.status_code == 200
+    assert linked.json()["status"] == "linked"
+    already_linked = await api.post(
+        "/cabinets/add-by-qr", json={"qr_data": "savt://cabinet/current-qr-code"}, headers=user_headers,
+    )
+    assert already_linked.status_code == 409
+
+
+async def test_drive_folder_cannot_be_registered_to_two_cabinets(api, make_cabinet, tokens):
+    folder = "https://drive.google.com/drive/folders/SavtFolderId_duplicate"
+    await make_cabinet(legacy_qr_url=folder)
+    other = await make_cabinet()
+    headers = {"Authorization": f"Bearer {tokens['admin']}"}
+
+    response = await api.patch(f"/admin/cabinets/{other.id}", json={"legacy_qr_url": folder}, headers=headers)
+    assert response.status_code == 409
+
 
 async def test_add_cabinet_by_qr_creates_direct_binding(db_session, make_user, make_cabinet):
     user = await make_user()

@@ -18,6 +18,7 @@ class Cabinet(Base):
     # (Fernet от номера сделки Bitrix), у ШУ нет внешнего источника номера для
     # обратимого шифрования, поэтому просто непрозрачный случайный код
     unique_code: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
+    legacy_qr_url: Mapped[str | None] = mapped_column(String(200), unique=True, index=True)
     # модель ШУ
     type: Mapped[str] = mapped_column(String(100), index=True)
     # номер объекта

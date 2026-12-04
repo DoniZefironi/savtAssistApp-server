@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.signed_urls import accept_issued_url
 from app.schemas.tags import TagOut
-from app.utils.qr_code import clean_code
+from app.utils.qr_code import canonical_drive_folder_url, clean_code
 
 
 class CabinetGeoItem(BaseModel):
@@ -64,6 +64,17 @@ class CabinetUpdateIn(BaseModel):
     # id SIM во внешнем приложении управления SIM-картами (10.1.0.67:5000) —
     # GUID-строка, не число. null — отвязать текущую SIM от ШУ
     sim_id: str | None = Field(None, max_length=64)
+    legacy_qr_url: str | None = Field(None, min_length=1, max_length=200)
+
+    @field_validator("legacy_qr_url")
+    @classmethod
+    def normalize_legacy_qr_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        url = canonical_drive_folder_url(value)
+        if url is None:
+            raise ValueError("Укажите ссылку на папку Google Drive из старого QR")
+        return url
 
     @model_validator(mode="after")
     def validate_warranty_dates(self) -> "CabinetUpdateIn":
@@ -109,6 +120,7 @@ class CabinetOut(BaseModel):
     # None если sim_id не задан, а также если внешний сервис недоступен —
     # отсутствие данных не должно ронять показ самого ШУ (см. CabinetService.get)
     sim: SimInfoOut | None = None
+    legacy_qr_url: str | None = None
     tags: list[TagOut] = []
     project_id: int | None
     project_name: str | None

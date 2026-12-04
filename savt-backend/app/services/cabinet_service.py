@@ -1,6 +1,7 @@
 import secrets
 
 from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
@@ -124,6 +125,7 @@ class CabinetService:
             mqtt_username=cabinet.mqtt_username,
             sim_id=cabinet.sim_id,
             sim=sim,
+            legacy_qr_url=cabinet.legacy_qr_url,
             tags=[TagOut.model_validate(t) for t in tags_map.get(cabinet_id, [])],
             project_id=cabinet.project_id,
             project_name=project_names.get(cabinet.project_id) if cabinet.project_id is not None else None,
@@ -154,7 +156,13 @@ class CabinetService:
         for field, value in changed.items():
             setattr(cabinet, field, value)
         self.audit.log("cabinet.update", "cabinet", cabinet_id, actor_id, actor_role, {"fields": list(changed.keys())})
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError as exc:
+            if getattr(exc.orig.__cause__, "constraint_name", None) != "ix_cabinets_legacy_qr_url":
+                raise
+            await self.session.rollback()
+            raise AlreadyExistsError("Этот старый QR уже привязан к другому ШУ") from exc
         await self.session.refresh(cabinet)
 
         # Имя папки ШУ на NAS складывается из object_number + admin_internal_name

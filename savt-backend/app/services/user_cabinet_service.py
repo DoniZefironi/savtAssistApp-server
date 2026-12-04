@@ -143,8 +143,11 @@ class UserCabinetService:
     # CabinetRepository.get_accessible_for_user) — если ШУ уже доступен через
     # проект, который пользователь успел добавить раньше, вторая, прямая
     # привязка здесь не нужна и не создаётся.
-    async def add_by_qr(self, user_id: int, unique_code: str) -> dict:
-        cabinet = await self.cabinet_repo.find_by_code(unique_code)
+    async def add_by_qr(self, user_id: int, unique_code: str, *, legacy_qr_url: str | None = None) -> dict:
+        if legacy_qr_url is None:
+            cabinet = await self.cabinet_repo.find_by_code(unique_code)
+        else:
+            cabinet = await self.cabinet_repo.find_by_legacy_qr_url(legacy_qr_url)
         if cabinet is None:
             raise NotFoundError("ШУ с таким кодом не найден")
 
