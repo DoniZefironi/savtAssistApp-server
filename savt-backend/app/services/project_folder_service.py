@@ -101,27 +101,10 @@ def _mirrored_filename(title: str, file_url: str | None) -> str:
     return sanitize_folder_name(title) + ext
 
 
-def is_sync_eligible(cabinets: list[Cabinet], project: Project | None = None) -> bool:
-    """Синхронизировать ли папку проекта. Порядок источников гарантии:
-
-    1) project.warranty_ends_at — если администратор её проставил, решает она:
-       это прямой ответ человека, он важнее вычисленного;
-    2) иначе — крайняя (MAX) дата окончания среди гарантий ШУ проекта;
-    3) если нет ни того, ни другого — синхронизируем (не блокируем свежий проект,
-       которому ещё не привязали ШУ и не заполнили гарантию).
-
-    Пока проектная гарантия не заполнена, решают гарантии ШУ."""
-    deadline = None
-    if project is not None and project.warranty_ends_at is not None:
-        deadline = project.warranty_ends_at
-    else:
-        ends = [c.warranty_ends_at for c in cabinets if c.warranty_ends_at is not None]
-        if ends:
-            deadline = max(ends)
-
-    if deadline is None:
-        return True
-    return deadline + timedelta(days=_GRACE_DAYS) >= datetime.now(timezone.utc)
+def is_sync_eligible(project: Project) -> bool:
+    """Без срока гарантии папка участвует в ночной синхронизации."""
+    deadline = project.warranty_ends_at
+    return deadline is None or deadline + timedelta(days=_GRACE_DAYS) >= datetime.now(timezone.utc)
 
 
 def _year_folder_name(project: Project) -> str:
@@ -847,7 +830,7 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
     """Общий проход по всем активным проектам — переиспользуется и ночным cron'ом
     (sync_all_project_folders, своя сессия), и ручным запуском по кнопке
     (ProjectService.sync_all_folders_now, сессия запроса). Синхронизирует только
-    проекты, у которых гарантия ШУ ещё актуальна (+ неделя запаса) — см.
+    проекты, у которых гарантия объекта ещё актуальна (+ неделя запаса) — см.
     is_sync_eligible; остальные только переезжают в свою годовую папку, без
     дорогой полной сверки.
 
@@ -860,7 +843,6 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
     весь прогон — ошибка на проекте логируется и считается в failed, остальные
     проекты обрабатываются дальше."""
     project_repo = ProjectRepository(session)
-    cabinet_repo = CabinetRepository(session)
     projects = await project_repo.list_all_active()
     stats = {"total": len(projects), "synced": 0, "relocated": 0, "failed": 0, "skipped": 0}
     for project in projects:
@@ -868,9 +850,8 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
         if not sync_allowed(project):
             stats["skipped"] += 1
             continue
-        cabinets = await cabinet_repo.list_by_project(project.id)
         try:
-            if is_sync_eligible(cabinets, project):
+            if is_sync_eligible(project):
                 await sync_project_folder(session, project)
                 stats["synced"] += 1
             else:

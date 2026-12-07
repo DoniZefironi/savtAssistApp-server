@@ -25,10 +25,13 @@ class Cabinet(Base):
     object_number: Mapped[str] = mapped_column(String(100))
     # описание
     description: Mapped[str | None] = mapped_column(Text)
-    # начало гарантии (null - гарантии нет вообще)
-    warranty_starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # окончание гарантии (null - гарантии нет вообще)
-    warranty_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # Исторические даты ШУ. Действующая гарантия хранится в Project.
+    legacy_warranty_starts_at: Mapped[datetime | None] = mapped_column(
+        "warranty_starts_at", DateTime(timezone=True), nullable=True, deferred=True
+    )
+    legacy_warranty_ends_at: Mapped[datetime | None] = mapped_column(
+        "warranty_ends_at", DateTime(timezone=True), nullable=True, index=True, deferred=True
+    )
     # рабочее название
     admin_internal_name: Mapped[str | None] = mapped_column(String(200))
     # комментарий администратора

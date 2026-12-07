@@ -2,10 +2,8 @@
 """Пробный импорт ШУ для проектов 26_001–26_010."""
 
 import argparse
-from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
 from getpass import getpass
 import json
 from urllib.error import HTTPError, URLError
@@ -20,10 +18,6 @@ PROJECT_NUMBERS = tuple(f"26_{index:03d}" for index in range(1, 11))
 @dataclass(frozen=True)
 class ProjectSource:
     site: str
-    warranty_terms: str
-    invoice: str | None = None
-    invoice_date: str | None = None
-    warranty_months: int | None = None
 
 
 @dataclass(frozen=True)
@@ -40,7 +34,7 @@ class Cabinet:
         return self.number.split("-", 1)[0]
 
     def payload(self, project_id, source: ProjectSource):
-        comment = f"{self.reference}. Объект — {source.site}. {source.warranty_terms}"
+        comment = f"{self.reference}. Объект — {source.site}."
         payload = {
             "project_id": project_id,
             "object_number": self.number,
@@ -49,14 +43,6 @@ class Cabinet:
             "description": f"{self.title}, САВТ {self.model}. {self.purpose}",
             "purpose": self.purpose,
         }
-        if source.invoice_date is not None and source.warranty_months is not None:
-            start = date.fromisoformat(source.invoice_date)
-            end = add_months(start, source.warranty_months)
-            payload.update(
-                warranty_starts_at=f"{start}T00:00:00+00:00",
-                warranty_ends_at=f"{end}T00:00:00+00:00",
-            )
-            comment += f" Даты в карточке рассчитаны по документу «{source.invoice}»."
         payload["admin_comment"] = comment
         return payload
 
@@ -64,55 +50,33 @@ class Cabinet:
 PROJECT_SOURCES = {
     "26_001": ProjectSource(
         site="ПНС в Вейно, Могилевский район",
-        warranty_terms="Гарантия по договору №2025-П-12/228 — 24 месяца с даты поставки.",
     ),
     "26_002": ProjectSource(
         site="Хирургический корпус №2 Минской областной клинической больницы, аг. Лесной, Минский район",
-        warranty_terms="Гарантия по договору №2025-П-09/190 — 60 месяцев с ввода объекта в эксплуатацию.",
     ),
     "26_003": ProjectSource(
         site="ООО «Сервисный центр Веста». Адрес покупателя по счёту — Минская область, Дзержинский район, М-1, 319-й км, 6",
-        warranty_terms="Гарантия по договору №2025-П-12/234 и паспортам — 24 месяца с поставки. В счёте №258 указан срок 4 месяца.",
-        invoice="счёт-договор №258 от 15.12.2025",
-        invoice_date="2025-12-15",
-        warranty_months=24,
     ),
     "26_004": ProjectSource(
         site="Реконструкция системы водоснабжения в д. Бывальки, Лоевский район, Гомельская область",
-        warranty_terms="Гарантия по паспортам — 12 месяцев с даты поставки.",
     ),
     "26_005": ProjectSource(
         site="Объект 952338 по спецификации №5, заказчик ООО «Лерандэм»",
-        warranty_terms="Гарантия по паспорту и спецификации №5 — 24 месяца с даты поставки.",
     ),
     "26_006": ProjectSource(
         site="Реконструкция системы водоснабжения аг. Ломовичи, Октябрьский район, Гомельская область",
-        warranty_terms="Гарантия по паспорту и счёту к договору №2025-П-12/238 — 12 месяцев с даты поставки.",
-        invoice="счёт №1 к договору №2025-П-12/238 от 29.12.2025",
-        invoice_date="2025-12-29",
-        warranty_months=12,
     ),
     "26_007": ProjectSource(
         site="Строительство комплекса пограничной заставы в н. п. Сушитница, Малоритский район",
-        warranty_terms="Гарантия по паспорту и спецификации №27 — 12 месяцев с даты поставки.",
     ),
     "26_008": ProjectSource(
         site="Жилой дом в районе ул. Кирова и пер. Минского, г. Могилев, 2-я очередь строительства",
-        warranty_terms="Гарантия по паспорту и счёту — 12 месяцев с даты поставки.",
-        invoice="счёт-договор №38 от 16.01.2026",
-        invoice_date="2026-01-16",
-        warranty_months=12,
     ),
     "26_009": ProjectSource(
         site="Городская клиническая больница, г. Гродно, пр. Янки Купалы, 94",
-        warranty_terms="В проекте договора указана гарантия 24 месяца с ввода оборудования в эксплуатацию, до 30 месяцев с даты поставки.",
     ),
     "26_010": ProjectSource(
         site="КНС санатория «Лесные озёра», Витебская область, Ушачский район, Жарский с/с, 14, вблизи д. Вашково",
-        warranty_terms="Гарантия по счёту — 12 месяцев с даты поставки.",
-        invoice="счёт-договор №55 от 21.01.2026",
-        invoice_date="2026-01-21",
-        warranty_months=12,
     ),
 }
 
@@ -189,12 +153,6 @@ CABINETS = (
     from_passport("26_009-9.2", "ШСАУ-В32 (А)", VENTILATION, "2000-004-У3", "Управление вентиляторами."),
     from_passport("26_010", "СУЗН-КН", PUMPS, "2113-100-У1", "Управление насосами КНС."),
 )
-
-
-def add_months(start, months):
-    year, month = divmod(start.year * 12 + start.month - 1 + months, 12)
-    month += 1
-    return date(year, month, min(start.day, monthrange(year, month)[1]))
 
 
 class APIError(RuntimeError):
@@ -301,12 +259,6 @@ def build_plan(api, cabinets):
             plan.append(payload)
             print(f"К созданию {cabinet.number} — {cabinet.title}, проект #{project_id} «{project['name']}»")
             print(f"  {source.site}")
-            if "warranty_starts_at" in payload:
-                starts = payload["warranty_starts_at"][:10]
-                ends = payload["warranty_ends_at"][:10]
-                print(f"  Гарантия {starts} — {ends}. {source.invoice}")
-            else:
-                print(f"  {source.warranty_terms} Даты оставлены пустыми.")
     return plan
 
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,7 +28,6 @@ def cabinet_match_conditions(
     has_photos: bool | None = None,
     has_users: bool | None = None,
     has_service_requests: bool | None = None,
-    warranty_status: str | None = None,  # "active" | "expiring_soon" | "expired" | "none"
 ) -> list:
     conditions = []
     if tag_ids:
@@ -65,23 +64,6 @@ def cabinet_match_conditions(
             select(ServiceRequest.id).where(ServiceRequest.cabinet_id == Cabinet.id)
         )
         conditions.append(sr_exists if has_service_requests else ~sr_exists)
-
-    # Границы совпадают с _warranty_status() (cabinet_service.py) — фильтр по статусу
-    # должен возвращать ровно то множество, что подписано этим статусом в ответе.
-    now = datetime.now(timezone.utc)
-    soon = now + timedelta(days=30)
-    if warranty_status == "active":
-        conditions.append(Cabinet.warranty_ends_at.isnot(None))
-        conditions.append(Cabinet.warranty_ends_at >= soon)
-    elif warranty_status == "expiring_soon":
-        conditions.append(Cabinet.warranty_ends_at.isnot(None))
-        conditions.append(Cabinet.warranty_ends_at >= now)
-        conditions.append(Cabinet.warranty_ends_at < soon)
-    elif warranty_status == "expired":
-        conditions.append(Cabinet.warranty_ends_at.isnot(None))
-        conditions.append(Cabinet.warranty_ends_at < now)
-    elif warranty_status == "none":
-        conditions.append(Cabinet.warranty_ends_at.is_(None))
 
     return conditions
 
@@ -124,7 +106,6 @@ class CabinetRepository(BaseRepository[Cabinet]):
         has_photos: bool | None = None,
         has_users: bool | None = None,
         has_service_requests: bool | None = None,
-        warranty_status: str | None = None,  # "active" | "expired" | "none"
         project_id: int | None = None,
         sort_by: str = "created_at",
         sort_order: str = "desc",
@@ -142,7 +123,6 @@ class CabinetRepository(BaseRepository[Cabinet]):
         conditions.extend(cabinet_match_conditions(
             tag_ids=tag_ids, has_documents=has_documents, has_photos=has_photos,
             has_users=has_users, has_service_requests=has_service_requests,
-            warranty_status=warranty_status,
         ))
 
         if project_id is not None:
@@ -155,7 +135,6 @@ class CabinetRepository(BaseRepository[Cabinet]):
 
         sort_column = {
             "type": Cabinet.type,
-            "warranty_ends_at": Cabinet.warranty_ends_at,
             "object_number": Cabinet.object_number,
             "admin_internal_name": Cabinet.admin_internal_name,
             "purpose": Cabinet.purpose,
@@ -183,13 +162,11 @@ class CabinetRepository(BaseRepository[Cabinet]):
         has_photos: bool | None = None,
         has_users: bool | None = None,
         has_service_requests: bool | None = None,
-        warranty_status: str | None = None,
     ) -> list[Cabinet]:
         conditions = [Cabinet.project_id == project_id, Cabinet.deleted_at.is_(None)]
         conditions.extend(cabinet_match_conditions(
             tag_ids=tag_ids, has_documents=has_documents, has_photos=has_photos,
             has_users=has_users, has_service_requests=has_service_requests,
-            warranty_status=warranty_status,
         ))
         result = await self.session.execute(select(Cabinet).where(*conditions))
         return list(result.scalars().all())
@@ -208,10 +185,9 @@ class CabinetRepository(BaseRepository[Cabinet]):
         return dict(result.all())
 
     async def get_geo(
-        self, warranty_status: str | None = None, has_open_requests: bool | None = None,
+        self, has_open_requests: bool | None = None,
     ) -> list[tuple]:
         conditions = [Cabinet.deleted_at.is_(None)]
-        conditions.extend(cabinet_match_conditions(warranty_status=warranty_status))
 
         if has_open_requests is not None:
             open_sr_exists = exists(
@@ -233,7 +209,6 @@ class CabinetRepository(BaseRepository[Cabinet]):
                 Cabinet.id,
                 Cabinet.object_number,
                 Cabinet.admin_internal_name,
-                Cabinet.warranty_ends_at,
                 Cabinet.latitude,
                 Cabinet.longitude,
                 open_sr,

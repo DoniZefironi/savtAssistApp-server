@@ -285,11 +285,16 @@ async def test_cabinets_over_http(api, person, make_cabinet, link_user_cabinet):
 
     added = await api.post("/cabinets/add-by-qr", headers=person.headers, json={"qr_data": "/add/cabinet/cab-http-1"})
     assert added.status_code == 200
-    assert [c["cabinet_id"] for c in (await api.get("/cabinets", headers=person.headers)).json()] == [cabinet.id]
+    [listed] = (await api.get("/cabinets", headers=person.headers)).json()
+    assert listed["cabinet_id"] == cabinet.id
+    warranty_fields = {"warranty_starts_at", "warranty_ends_at", "warranty_status"}
+    assert warranty_fields.isdisjoint(listed)
 
     patched = await api.patch(f"/cabinets/{cabinet.id}", headers=person.headers, json={"custom_name": "Мой шкаф"})
     assert patched.status_code == 200 and patched.json()["custom_name"] == "Мой шкаф"
-    assert (await api.get(f"/cabinets/{cabinet.id}", headers=person.headers)).json()["custom_name"] == "Мой шкаф"
+    detail = (await api.get(f"/cabinets/{cabinet.id}", headers=person.headers)).json()
+    assert detail["custom_name"] == "Мой шкаф"
+    assert warranty_fields.isdisjoint(detail)
     assert (await api.post(f"/cabinets/{cabinet.id}/pin", headers=person.headers)).status_code == 204
     assert (await api.delete(f"/cabinets/{cabinet.id}/pin", headers=person.headers)).status_code == 204
     assert (await api.get(f"/cabinets/{cabinet.id}/telemetry", headers=person.headers)).json() == {"registers": []}

@@ -121,6 +121,7 @@ async def test_project_and_cabinet_administration_over_http(api, staff, make_pro
         "latitude": 53.9, "longitude": 27.5,
     })
     assert created.status_code == 201 and created.json()["type"] == "шу-18к"
+    assert {"warranty_starts_at", "warranty_ends_at", "warranty_status"}.isdisjoint(created.json())
     cabinet_id = created.json()["id"]
 
     assert [c["id"] for c in (await api.get(f"/admin/cabinets?search=26_100-1", headers=staff.a)).json()["items"]] == [cabinet_id]

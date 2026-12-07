@@ -12,7 +12,6 @@ from app.repositories.cabinet import (
 from app.repositories.project import ProjectRepository, UserProjectRepository
 from app.schemas.cabinet import UserCabinetDetailOut, UserCabinetListItemOut, UserCabinetPatchIn
 from app.services.audit_service import AuditLogger
-from app.utils.warranty import warranty_status as _warranty_status
 
 
 class UserCabinetService:
@@ -43,8 +42,6 @@ class UserCabinetService:
                 cabinet_id=cab.id,
                 type=cab.type,
                 object_number=cab.object_number,
-                warranty_ends_at=cab.warranty_ends_at,
-                warranty_status=_warranty_status(cab.warranty_ends_at),
                 custom_name=_display_name(settings_map.get(cab.id), cab),
                 unread_count=unread.get(cab.id, 0),
                 project_id=cab.project_id,
@@ -79,9 +76,6 @@ class UserCabinetService:
             object_number=cab.object_number,
             description=cab.description,
             purpose=cab.purpose,
-            warranty_starts_at=cab.warranty_starts_at,
-            warranty_ends_at=cab.warranty_ends_at,
-            warranty_status=_warranty_status(cab.warranty_ends_at),
             latitude=cab.latitude,
             longitude=cab.longitude,
             custom_name=_display_name(settings, cab),

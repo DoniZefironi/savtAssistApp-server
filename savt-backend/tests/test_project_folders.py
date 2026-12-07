@@ -85,14 +85,10 @@ def test_cabinet_folder_name():
 
 def test_sync_eligibility_follows_the_latest_warranty():
     now = datetime.now(timezone.utc)
-    cabinet = lambda days: SimpleNamespace(warranty_ends_at=now + timedelta(days=days))   # noqa: E731
-
-    assert pfs.is_sync_eligible([]) is True                                            # ничего не заполнено — синхронизируем
-    assert pfs.is_sync_eligible([cabinet(-30), cabinet(10)]) is True                    # решает самая поздняя
-    assert pfs.is_sync_eligible([cabinet(-30)]) is False
-    assert pfs.is_sync_eligible([cabinet(-3)]) is True                                  # запас на неделю после окончания
-    assert pfs.is_sync_eligible([cabinet(100)], SimpleNamespace(warranty_ends_at=now - timedelta(days=60))) is False
-    assert pfs.is_sync_eligible([cabinet(-100)], SimpleNamespace(warranty_ends_at=now + timedelta(days=60))) is True
+    assert pfs.is_sync_eligible(SimpleNamespace(warranty_ends_at=None)) is True
+    assert pfs.is_sync_eligible(SimpleNamespace(warranty_ends_at=now + timedelta(days=10))) is True
+    assert pfs.is_sync_eligible(SimpleNamespace(warranty_ends_at=now - timedelta(days=3))) is True
+    assert pfs.is_sync_eligible(SimpleNamespace(warranty_ends_at=now - timedelta(days=30))) is False
 
 
 async def test_paths_follow_the_year_and_the_parent_chain(db_session, nas, make_project):

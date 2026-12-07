@@ -50,7 +50,7 @@ async def sync_all_project_folders_now(
 # Проекты создаются только из Bitrix (см. bitrix_webhook_service.upsert_project_from_deal
 # и app/cli.py import-bitrix-deals) — ручного POST /admin/projects нет.
 
-# Все проекты. Фильтры двух видов: has_* / tag_ids / cabinet_warranty_status
+# Все проекты. Фильтры двух видов: has_* / tag_ids
 # отбирают по шкафам проекта (подошёл хотя бы один), остальные — по самому
 # проекту. Заданные вместе складываются по И.
 @router.get("", response_model=PageOut[ProjectListOut])
@@ -62,7 +62,6 @@ async def list_projects(
     has_photos: bool | None = Query(None),
     has_users: bool | None = Query(None),
     has_service_requests: bool | None = Query(None),
-    cabinet_warranty_status: str | None = Query(None, pattern="^(active|expiring_soon|expired|none)$"),
     # по самому проекту
     year: int | None = Query(None, ge=2000, le=2100),
     company: str | None = Query(None),
@@ -94,7 +93,6 @@ async def list_projects(
         query=search, tag_ids=tag_ids or None,
         has_documents=has_documents, has_photos=has_photos,
         has_users=has_users, has_service_requests=has_service_requests,
-        cabinet_warranty_status=cabinet_warranty_status,
         year=year, company=company, shipped=shipped,
         shipment_planned_from=shipment_planned_from,
         shipment_planned_to=shipment_planned_to,
@@ -129,7 +127,6 @@ async def get_project(
     has_photos: bool | None = Query(None),
     has_users: bool | None = Query(None),
     has_service_requests: bool | None = Query(None),
-    warranty_status: str | None = Query(None, pattern="^(active|expiring_soon|expired|none)$"),
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
     session: AsyncSession = Depends(get_session),
 ):
@@ -137,7 +134,6 @@ async def get_project(
         project_id, tag_ids=tag_ids or None,
         has_documents=has_documents, has_photos=has_photos,
         has_users=has_users, has_service_requests=has_service_requests,
-        warranty_status=warranty_status,
     )
 
 # Обновить проект

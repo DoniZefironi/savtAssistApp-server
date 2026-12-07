@@ -95,7 +95,7 @@ async def test_cabinet_filters_match_if_any_cabinet_fits(
 ):
     with_docs = await _project(make_project, marker, "с документами шкафа")
     without = await _project(make_project, marker, "без")
-    cabinet = await make_cabinet(project_id=with_docs.id, warranty_ends_at=NOW + timedelta(days=100))
+    cabinet = await make_cabinet(project_id=with_docs.id)
     await make_cabinet(project_id=with_docs.id)
     await make_cabinet(project_id=without.id)
     await make_document(cabinet_id=cabinet.id)
@@ -107,8 +107,6 @@ async def test_cabinet_filters_match_if_any_cabinet_fits(
 
     assert (await _ids(db_session, marker, has_documents=True))[0] == [with_docs.id]
     assert (await _ids(db_session, marker, tag_ids=[tag.id]))[0] == [with_docs.id]
-    assert (await _ids(db_session, marker, cabinet_warranty_status="active"))[0] == [with_docs.id]
-    assert (await _ids(db_session, marker, has_documents=True, cabinet_warranty_status="expired"))[0] == []
 
 
 async def test_filters_combine_with_and_and_deleted_are_hidden(db_session, make_project, marker):

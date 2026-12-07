@@ -1,13 +1,11 @@
 import secrets
 
-from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
 from app.models.cabinets import Cabinet
 from app.models.chat import Chat
-from app.models.warranty_notif_log import WarrantyNotifLog
 from app.repositories.cabinet import CabinetRepository
 from app.repositories.project import ProjectRepository
 from app.repositories.tag import TagRepository
@@ -15,7 +13,6 @@ from app.schemas.cabinet import CabinetCreateIn, CabinetGeoItem, CabinetListOut,
 from app.schemas.tags import TagOut
 from app.schemas.pagination import PageOut, make_page
 from app.services.audit_service import AuditLogger
-from app.utils.warranty import warranty_status as _warranty_status
 
 
 async def _load_sim_info(sim_id: str | None) -> SimInfoOut | None:
@@ -74,8 +71,6 @@ class CabinetService:
             type=await _resolve_type(self.session, data.type),
             object_number=data.object_number,
             description=data.description,
-            warranty_starts_at=data.warranty_starts_at,
-            warranty_ends_at=data.warranty_ends_at,
             admin_internal_name=data.admin_internal_name,
             admin_comment=data.admin_comment,
             purpose=data.purpose,
@@ -112,8 +107,6 @@ class CabinetService:
             type=cabinet.type,
             object_number=cabinet.object_number,
             description=cabinet.description,
-            warranty_starts_at=cabinet.warranty_starts_at,
-            warranty_ends_at=cabinet.warranty_ends_at,
             admin_internal_name=cabinet.admin_internal_name,
             admin_comment=cabinet.admin_comment,
             purpose=cabinet.purpose,
@@ -147,12 +140,6 @@ class CabinetService:
                 raise AlreadyExistsError(
                     f"Топик '{changed['mqtt_topic']}' уже привязан к другому ШУ (id={existing.id})"
                 )
-        # Журнал «уведомление уже отправлено» относится к прежней дате окончания
-        # гарантии; при продлении (или смене срока) о новой дате предупреждаем заново
-        if "warranty_ends_at" in changed and changed["warranty_ends_at"] != cabinet.warranty_ends_at:
-            await self.session.execute(
-                delete(WarrantyNotifLog).where(WarrantyNotifLog.cabinet_id == cabinet_id)
-            )
         for field, value in changed.items():
             setattr(cabinet, field, value)
         self.audit.log("cabinet.update", "cabinet", cabinet_id, actor_id, actor_role, {"fields": list(changed.keys())})
@@ -225,7 +212,6 @@ class CabinetService:
         has_photos: bool | None = None,
         has_users: bool | None = None,
         has_service_requests: bool | None = None,
-        warranty_status: str | None = None,
         project_id: int | None = None,
         sort_by: str = "created_at",
         sort_order: str = "desc",
@@ -237,8 +223,7 @@ class CabinetService:
             query=query, tag_ids=tag_ids,
             has_documents=has_documents, has_photos=has_photos,
             has_users=has_users, has_service_requests=has_service_requests,
-            warranty_status=warranty_status, project_id=project_id,
-            sort_by=sort_by, sort_order=sort_order,
+            project_id=project_id, sort_by=sort_by, sort_order=sort_order,
             offset=offset, limit=size,
         )
         cabinet_ids = [c.id for c in cabinets]
@@ -251,9 +236,6 @@ class CabinetService:
                 type=c.type,
                 object_number=c.object_number,
                 purpose=c.purpose,
-                warranty_starts_at=c.warranty_starts_at,
-                warranty_ends_at=c.warranty_ends_at,
-                warranty_status=_warranty_status(c.warranty_ends_at),
                 admin_internal_name=c.admin_internal_name,
                 admin_comment=c.admin_comment,
                 tags=[TagOut.model_validate(t) for t in tags_map.get(c.id, [])],
@@ -275,16 +257,14 @@ class CabinetService:
         await self.session.commit()
 
     async def get_geo(
-        self, warranty_status: str | None = None, has_open_requests: bool | None = None,
+        self, has_open_requests: bool | None = None,
     ) -> list[CabinetGeoItem]:
-        rows = await self.repo.get_geo(warranty_status=warranty_status, has_open_requests=has_open_requests)
+        rows = await self.repo.get_geo(has_open_requests=has_open_requests)
         return [
             CabinetGeoItem(
                 id=row.id,
                 object_number=row.object_number,
                 admin_internal_name=row.admin_internal_name,
-                warranty_status=_warranty_status(row.warranty_ends_at),
-                warranty_ends_at=row.warranty_ends_at,
                 latitude=row.latitude,
                 longitude=row.longitude,
                 has_open_requests=row.has_open_requests,

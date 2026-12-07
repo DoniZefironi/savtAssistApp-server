@@ -57,7 +57,6 @@ class ProjectService:
         has_photos: bool | None = None,
         has_users: bool | None = None,
         has_service_requests: bool | None = None,
-        warranty_status: str | None = None,
     ) -> ProjectOut:
         project = await self.repo.get_by_id(project_id)
         if project is None or project.deleted_at is not None:
@@ -66,7 +65,6 @@ class ProjectService:
             project_id, tag_ids=tag_ids,
             has_documents=has_documents, has_photos=has_photos,
             has_users=has_users, has_service_requests=has_service_requests,
-            warranty_status=warranty_status,
         )
         return ProjectOut(
             id=project.id,
@@ -223,7 +221,7 @@ class ProjectService:
                 await publish_chat_updated(chat.id, chat_summary_dict(chat))
 
     # Все проекты. Два независимых набора фильтров:
-    #  - по шкафам проекта (tag_ids/has_documents/... /cabinet_warranty_status) —
+    #  - по шкафам проекта (tag_ids/has_documents/...) —
     #    проект проходит, если подошёл хотя бы один его шкаф;
     #  - по самому проекту (year/company/shipped/.../warranty_status) — по данным
     #    из карточки сделки и по тому, что привязано к проекту напрямую.
@@ -237,7 +235,6 @@ class ProjectService:
         has_photos: bool | None = None,
         has_users: bool | None = None,
         has_service_requests: bool | None = None,
-        cabinet_warranty_status: str | None = None,
         year: int | None = None,
         company: str | None = None,
         shipped: bool | None = None,
@@ -260,7 +257,6 @@ class ProjectService:
             tag_ids=tag_ids,
             has_documents=has_documents, has_photos=has_photos,
             has_users=has_users, has_service_requests=has_service_requests,
-            cabinet_warranty_status=cabinet_warranty_status,
             year=year, company=company, shipped=shipped,
             shipment_planned_from=_day_start(shipment_planned_from),
             shipment_planned_before=_next_day_start(shipment_planned_to),

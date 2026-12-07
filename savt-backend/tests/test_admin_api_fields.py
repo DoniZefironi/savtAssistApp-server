@@ -1,7 +1,5 @@
 """Поля ответов админских ручек, которые читает фронтенд админки: подпись в
-ленте дашборда, телефон заявителя в чатах оператора, срок гарантии в точках
-карты ШУ, логин в профиле."""
-from datetime import datetime, timezone
+ленте дашборда, телефон заявителя в чатах оператора, логин в профиле."""
 
 from app.core.constants import RoleName
 from app.models.phone_change_request import PhoneChangeRequest
@@ -47,14 +45,13 @@ async def test_operator_chat_list_has_applicant_phone(db_session, make_user, mak
     assert item.user_phone == "+375291119999"
 
 
-async def test_geo_points_have_warranty_end_date(db_session, make_cabinet):
-    ends = datetime(2027, 1, 1, tzinfo=timezone.utc)
-    cabinet = await make_cabinet(warranty_ends_at=ends, latitude=53.9, longitude=27.5)
+async def test_geo_points_do_not_expose_legacy_warranty(db_session, make_cabinet):
+    cabinet = await make_cabinet(latitude=53.9, longitude=27.5)
 
     points = await CabinetService(db_session).get_geo()
 
     point = next(p for p in points if p.id == cabinet.id)
-    assert point.warranty_ends_at == ends
+    assert {"warranty_starts_at", "warranty_ends_at", "warranty_status"}.isdisjoint(point.model_dump())
 
 
 async def test_me_returns_login_for_staff_and_null_for_user(db_session, make_user):

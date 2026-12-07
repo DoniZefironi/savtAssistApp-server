@@ -30,7 +30,7 @@ from app.models.kb_article_tag import KbArticleTag
 from app.models.cabinet_tag import CabinetTag
 from app.models.kb_article_attachment import KbArticleAttachment
 from app.models.user_favorite import UserFavorite
-from app.models.warranty_notif_log import WarrantyNotifLog
+from app.models.warranty_notif_log import ProjectWarrantyNotifLog, WarrantyNotifLog
 from app.models.embedding import Embedding
 from app.models.chat_user_settings import ChatUserSettings
 from app.models.chat_pinned_message import ChatPinnedMessage
@@ -63,7 +63,7 @@ __all__ = [
     "Tag", "KbCategory", "KbArticle", "FaqCategory", "FaqEntry",
     "DeviceToken", "NotificationSettings", "AuditLog", "Notification",
     "DocumentTag", "KbArticleTag", "CabinetTag", "KbArticleAttachment", "UserFavorite",
-    "WarrantyNotifLog", "Embedding", "ChatUserSettings", "ChatPinnedMessage", "PinnedChat",
+    "ProjectWarrantyNotifLog", "WarrantyNotifLog", "Embedding", "ChatUserSettings", "ChatPinnedMessage", "PinnedChat",
     "Project", "UserProject", "ProjectContact",
     "MessengerLink", "PhoneChangeRequest", "PendingRegistration", "RegistrationRequest",
     "PasswordResetRequest", "PromoMessage", "PromoScheduleSettings",

@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.signed_urls import accept_issued_url
 from app.schemas.tags import TagOut
@@ -10,8 +10,6 @@ class CabinetGeoItem(BaseModel):
     id: int
     object_number: str
     admin_internal_name: str | None
-    warranty_status: str
-    warranty_ends_at: datetime | None
     latitude: float | None
     longitude: float | None
     has_open_requests: bool
@@ -25,28 +23,17 @@ class CabinetCreateIn(BaseModel):
     type: str = Field(..., min_length=1, max_length=100)
     object_number: str = Field(..., min_length=1, max_length=100)
     description: str | None = Field(None, max_length=2000)
-    warranty_starts_at: datetime | None = None
-    warranty_ends_at: datetime | None = None
     admin_internal_name: str | None = Field(None, min_length=1, max_length=200)
     admin_comment: str | None = Field(None, max_length=2000)
     purpose: str | None = Field(None, min_length=1, max_length=200)
     latitude: float | None = Field(None, ge=-90.0, le=90.0)
     longitude: float | None = Field(None, ge=-180.0, le=180.0)
 
-    @model_validator(mode="after")
-    def validate_warranty_dates(self) -> "CabinetCreateIn":
-        s, e = self.warranty_starts_at, self.warranty_ends_at
-        if s is not None and e is not None and e <= s:
-            raise ValueError("Дата окончания гарантии должна быть позже даты начала")
-        return self
-
 
 class CabinetUpdateIn(BaseModel):
     type: str | None = Field(None, min_length=1, max_length=100)
     object_number: str | None = Field(None, min_length=1, max_length=100)
     description: str | None = Field(None, max_length=2000)
-    warranty_starts_at: datetime | None = None
-    warranty_ends_at: datetime | None = None
     admin_internal_name: str | None = Field(None, min_length=1, max_length=200)
     admin_comment: str | None = Field(None, max_length=2000)
     purpose: str | None = Field(None, min_length=1, max_length=200)
@@ -76,13 +63,6 @@ class CabinetUpdateIn(BaseModel):
             raise ValueError("Укажите ссылку на папку Google Drive из старого QR")
         return url
 
-    @model_validator(mode="after")
-    def validate_warranty_dates(self) -> "CabinetUpdateIn":
-        s, e = self.warranty_starts_at, self.warranty_ends_at
-        if s is not None and e is not None and e <= s:
-            raise ValueError("Дата окончания гарантии должна быть позже даты начала")
-        return self
-
 
 class SimInfoOut(BaseModel):
     """Живой снимок SIM из внешнего приложения (10.1.0.67:5000) — не хранится
@@ -104,8 +84,6 @@ class CabinetOut(BaseModel):
     type: str
     object_number: str
     description: str | None
-    warranty_starts_at: datetime | None
-    warranty_ends_at: datetime | None
     admin_internal_name: str | None
     admin_comment: str | None
     purpose: str | None
@@ -135,9 +113,6 @@ class CabinetListOut(BaseModel):
     type: str
     object_number: str
     purpose: str | None
-    warranty_starts_at: datetime | None
-    warranty_ends_at: datetime | None
-    warranty_status: str
     admin_internal_name: str | None
     admin_comment: str | None
     tags: list[TagOut] = []
@@ -152,8 +127,6 @@ class UserCabinetListItemOut(BaseModel):
     cabinet_id: int
     type: str
     object_number: str
-    warranty_ends_at: datetime | None
-    warranty_status: str
     custom_name: str | None
     unread_count: int
     project_id: int | None
@@ -167,9 +140,6 @@ class UserCabinetDetailOut(BaseModel):
     object_number: str
     description: str | None
     purpose: str | None
-    warranty_starts_at: datetime | None
-    warranty_ends_at: datetime | None
-    warranty_status: str
     latitude: float | None
     longitude: float | None
     custom_name: str | None

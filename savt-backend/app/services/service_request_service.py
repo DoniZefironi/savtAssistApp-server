@@ -325,6 +325,9 @@ class ServiceRequestService:
         return _to_out(existing, cabinet, project, chat.id if chat else None)
 
     async def create(self, user_id: int, data: ServiceRequestCreateIn) -> ServiceRequestOut:
+        from app.repositories.project import ProjectRepository, UserProjectRepository
+        from app.utils.warranty import warranty_status
+
         cabinet = None
         project = None
         if data.cabinet_id is not None:
@@ -332,15 +335,19 @@ class ServiceRequestService:
                 raise PermissionDeniedError("У вас нет доступа к этому ШУ")
             cabinet = await self.cabinet_repo.get_by_id(data.cabinet_id)
         else:
-            from app.repositories.project import ProjectRepository, UserProjectRepository
             if not await UserProjectRepository(self.session).find_active(user_id, data.project_id):
                 raise PermissionDeniedError("У вас нет доступа к этому проекту")
             project = await ProjectRepository(self.session).get_by_id(data.project_id)
 
-        # Снимок гарантии на момент создания — платно или бесплатно будет
-        # обслуживание, зафиксировано раз и навсегда (см. ServiceRequest.is_under_warranty).
-        from app.utils.warranty import warranty_status
-        warranty_ends_at = cabinet.warranty_ends_at if cabinet is not None else project.warranty_ends_at
+        warranty_project = project
+        if cabinet is not None and cabinet.project_id is not None:
+            warranty_project = await ProjectRepository(self.session).get_by_id(cabinet.project_id)
+        # Снимок гарантии объекта на момент создания заявки.
+        warranty_ends_at = (
+            warranty_project.warranty_ends_at
+            if warranty_project is not None and warranty_project.deleted_at is None
+            else None
+        )
         is_under_warranty = warranty_status(warranty_ends_at) not in ("expired", "none")
 
         if data.client_token:

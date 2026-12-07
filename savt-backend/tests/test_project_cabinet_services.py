@@ -13,7 +13,6 @@ from app.models.audit_log import AuditLog
 from app.models.cabinets import Cabinet
 from app.models.notification import Notification
 from app.models.tag import Tag
-from app.models.warranty_notif_log import WarrantyNotifLog
 from app.schemas.cabinet import CabinetCreateIn, CabinetUpdateIn
 from app.schemas.project import CabinetProjectPatchIn, ProjectUpdateIn
 from app.services import notification_service, project_folder_service, realtime_events
@@ -365,12 +364,6 @@ async def test_cabinet_needs_a_live_project(db_session, env, make_project):
             )
 
 
-def test_cabinet_warranty_end_must_follow_start():
-    now = datetime.now(timezone.utc)
-    with pytest.raises(ValueError):
-        CabinetCreateIn(project_id=1, type="ШУ", object_number="1", warranty_starts_at=now, warranty_ends_at=now)
-
-
 async def test_cabinet_card_with_sim(db_session, env, make_cabinet, monkeypatch):
     from app.services import sim_service
 
@@ -425,21 +418,6 @@ async def test_mqtt_topic_must_be_unique(db_session, env, make_cabinet):
     await svc.update(first.id, CabinetUpdateIn(mqtt_topic="26_001/1/data"), ADMIN.id, "admin")
 
 
-async def test_changing_warranty_end_resets_notification_log(db_session, env, make_cabinet):
-    cabinet = await make_cabinet(warranty_ends_at=datetime.now(timezone.utc) + timedelta(days=10))
-    db_session.add(WarrantyNotifLog(cabinet_id=cabinet.id, days_before=10))
-    await db_session.flush()
-    svc = CabinetService(db_session)
-
-    await svc.update(cabinet.id, CabinetUpdateIn(description="без смены гарантии"), ADMIN.id, "admin")
-    assert len((await db_session.execute(select(WarrantyNotifLog))).scalars().all()) == 1
-
-    await svc.update(cabinet.id, CabinetUpdateIn(warranty_ends_at=datetime.now(timezone.utc) + timedelta(days=200)), ADMIN.id, "admin")
-    assert (await db_session.execute(
-        select(WarrantyNotifLog).where(WarrantyNotifLog.cabinet_id == cabinet.id)
-    )).scalars().all() == []
-
-
 async def test_cabinet_delete_archives_its_chats(db_session, env, make_user, make_cabinet, make_chat):
     user = await make_user()
     cabinet = await make_cabinet()
@@ -476,13 +454,13 @@ async def test_cabinet_list_with_tags_and_projects(db_session, env, make_project
 
 
 async def test_geo_points(db_session, env, make_cabinet):
-    placed = await make_cabinet(latitude=53.9, longitude=27.5, warranty_ends_at=datetime.now(timezone.utc) + timedelta(days=90))
+    placed = await make_cabinet(latitude=53.9, longitude=27.5)
     await make_cabinet()
 
     points = await CabinetService(db_session).get_geo()
 
     by_id = {p.id: p for p in points}
-    assert placed.id in by_id and by_id[placed.id].warranty_status == "active"
+    assert placed.id in by_id
     assert by_id[placed.id].latitude == 53.9 and by_id[placed.id].has_open_requests is False
 
 

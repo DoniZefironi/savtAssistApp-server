@@ -58,7 +58,6 @@ class ProjectFilters:
     has_photos: bool | None = None
     has_users: bool | None = None
     has_service_requests: bool | None = None
-    cabinet_warranty_status: str | None = None
     # --- по самому проекту ---
     year: int | None = None
     company: str | None = None
@@ -167,7 +166,6 @@ def _cabinet_conditions(f: ProjectFilters) -> list:
     cabinet_conditions = cabinet_match_conditions(
         tag_ids=f.tag_ids, has_documents=f.has_documents, has_photos=f.has_photos,
         has_users=f.has_users, has_service_requests=f.has_service_requests,
-        warranty_status=f.cabinet_warranty_status,
     )
     if not cabinet_conditions:
         return []

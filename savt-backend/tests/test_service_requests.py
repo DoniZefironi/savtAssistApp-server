@@ -128,8 +128,10 @@ async def test_cabinet_request_creates_chat_audit_and_bitrix_task(
     user, project, cabinet = await _member_with_cabinet(
         db_session, make_user, make_project, make_cabinet, link_user_project,
         object_number="29_099", type="Вентиляционная установка", purpose="ПНС Вейно",
-        admin_internal_name="П-228", warranty_ends_at=future,
+        admin_internal_name="П-228",
     )
+    project.warranty_ends_at = future
+    await db_session.flush()
 
     out = await svc.create(user.id, cabinet_request(cabinet.id))
 

@@ -171,13 +171,14 @@ async def test_cabinet_directory_hides_internal_comment(db_session, make_project
     await make_cabinet(
         project_id=project.id, object_number="26_001", type="ШУ-18К", admin_internal_name="Насосная",
         purpose="Подкачка", description="Три насоса", latitude=53.9, longitude=27.5,
-        admin_comment="ВНУТРЕННЯЯ ЗАМЕТКА", warranty_ends_at=datetime.now(timezone.utc) + timedelta(days=200),
+        admin_comment="ВНУТРЕННЯЯ ЗАМЕТКА", legacy_warranty_ends_at=datetime.now(timezone.utc) + timedelta(days=200),
     )
     await make_cabinet(project_id=project.id, object_number="26_002", deleted_at=datetime.now(timezone.utc))
 
     text = await bot_service._cabinet_directory_context(db_session, project.id)
 
-    assert "26_001 (ШУ-18К), Насосная — гарантия действует до" in text
+    assert "26_001 (ШУ-18К), Насосная" in text
+    assert "гарантия" not in text
     assert "назначение: Подкачка" in text and "описание: Три насоса" in text and "координаты: 53.9, 27.5" in text
     assert "ВНУТРЕННЯЯ ЗАМЕТКА" not in text and "26_002" not in text
     assert await bot_service._cabinet_directory_context(db_session, (await make_project()).id) is None
@@ -344,7 +345,8 @@ async def test_cabinet_chat_of_a_project_member_marks_the_chat_cabinet(
     await bot_service.handle_message(db_session, chat.id, "Какая у меня гарантия?")
 
     prompt = env.completions[0].messages[-1]["text"]
-    assert "26_002" in prompt and "26_001 (ШУ-18К) — гарантии нет ← этот чат" in prompt
+    assert "26_002" in prompt and "26_001 (ШУ-18К) ← этот чат" in prompt
+    assert "Гарантия проекта" in prompt
 
 
 async def test_cabinet_chat_without_a_project_membership_sees_only_its_cabinet(
