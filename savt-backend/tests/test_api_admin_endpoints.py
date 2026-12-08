@@ -387,6 +387,69 @@ async def test_bot_maintenance_over_http(api, staff):
     assert (await api.post("/admin/bot/prune", headers=staff.o)).status_code == 403
 
 
+@pytest.mark.parametrize("failures, expected", [(0, "succeeded"), (2, "completed_with_errors"), (None, "failed")])
+async def test_bot_reindex_status_over_http(api, staff, monkeypatch, failures, expected):
+    from contextlib import asynccontextmanager
+
+    pending = []
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def reindex(*args, **kwargs):
+        if failures is None:
+            raise RuntimeError("Embedding provider unavailable")
+        return {"faq": 1, "failed": failures}
+
+    monkeypatch.setattr(admin_bot, "spawn", pending.append)
+    monkeypatch.setattr(admin_bot, "AsyncSessionLocal", session)
+    monkeypatch.setattr(admin_bot, "reindex_all", reindex)
+
+    started = await api.post("/admin/bot/reindex?scope=faq", headers=staff.a)
+    path = f"/admin/bot/reindex/{started.json()['job_id']}"
+    assert (await api.get(path, headers=staff.a)).json()["status"] == "running"
+    await pending.pop()
+    result = (await api.get(path, headers=staff.a)).json()
+    assert result["status"] == expected
+    assert result["finished_at"]
+    assert result["stats"] == (None if failures is None else {"faq": 1, "failed": failures})
+
+
+async def test_document_index_status_over_http(api, staff, db_session, make_document, monkeypatch):
+    from contextlib import asynccontextmanager
+    from app.config import settings
+    from app.services import bot_indexer
+
+    pending = []
+    document = await make_document(title="Подключение шкафа")
+    path = f"/admin/bot/index-status/document/{document.id}"
+
+    @asynccontextmanager
+    async def session():
+        yield db_session
+
+    async def no_text(_url):
+        return ""
+
+    async def embed(_text):
+        return [0.25] * 384
+
+    monkeypatch.setattr("app.database.AsyncSessionLocal", session)
+    monkeypatch.setattr(bot_indexer, "spawn", pending.append)
+    monkeypatch.setattr(bot_indexer, "_extract_text", no_text)
+    monkeypatch.setattr(bot_indexer.yandex_service, "embed_document", embed)
+    monkeypatch.setattr(settings, "embedding_provider", "local")
+
+    assert (await api.get(path, headers=staff.o)).json()["status"] == "unknown"
+    bot_indexer.schedule_reindex_document(document.id)
+    assert (await api.get(path, headers=staff.o)).json()["status"] == "running"
+    await pending.pop()
+    assert (await api.get(path, headers=staff.o)).json() == {
+        "status": "partial", "chunk_count": 1, "index_model": settings.knowledge_index,
+    }
+
+
 async def test_broadcast_and_promo_over_http(api, staff, make_user, db_session):
     from sqlalchemy import delete
     from app.models.promo_message import PromoMessage

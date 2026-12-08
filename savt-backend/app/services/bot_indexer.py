@@ -14,7 +14,7 @@ from app.models.embedding import Embedding
 from app.models.faq_entry import FaqEntry
 from app.models.kbarticle import KbArticle
 from app.models.kb_article_attachment import KbArticleAttachment
-from app.services import yandex_service
+from app.services import indexing_status, yandex_service
 
 logger = logging.getLogger(__name__)
 
@@ -524,6 +524,9 @@ async def index_document(session: AsyncSession, doc: Document) -> None:
     # подхваченные с NAS напрямую (см. import_new_files_from_nas), у них
     # is_internal=True с самого создания.
     if doc.is_internal:
+        await _lock_index_source(session, "document", doc.id)
+        if not await session.scalar(select(Document.is_internal).where(Document.id == doc.id)):
+            return
         await session.execute(
             delete(Embedding).where(
                 Embedding.source_type == "document",
@@ -553,14 +556,19 @@ def schedule_reindex_document(doc_id: int) -> None:
     через форму загрузки или после смены is_internal через PATCH. Отдельная
     сессия — вызывается уже после commit основного запроса, не должна его
     блокировать/ронять."""
+    key = (settings.knowledge_index, "document", doc_id)
+    run = indexing_status.begin(key)
+
     async def _task():
         from app.database import AsyncSessionLocal
         try:
-            async with AsyncSessionLocal() as s:
-                doc = await s.get(Document, doc_id)
-                if doc:
-                    await index_document(s, doc)
-                    await s.commit()
+            with indexing_status.track(key, run):
+                async with AsyncSessionLocal() as s:
+                    doc = await s.get(Document, doc_id)
+                    if doc:
+                        await index_document(s, doc)
+                        await s.commit()
+                    run.status = "succeeded"
         except Exception:
             logger.exception("Фоновая переиндексация документа %s не удалась", doc_id)
     spawn(_task())
@@ -611,10 +619,18 @@ async def _reindex_model(
         if (source_type, source_id) in already:
             stats["skipped"] += 1
             continue
+        key = (settings.knowledge_index, source_type, source_id)
+        run = indexing_status.begin(key)
         try:
-            await index(session, await session.get(model, source_id))
-            await session.commit()
-            stats[source_type] += 1
+            with indexing_status.track(key, run):
+                source = await session.get(model, source_id)
+                if source is None:
+                    stats["skipped"] += 1
+                else:
+                    await index(session, source)
+                    await session.commit()
+                    stats[source_type] += 1
+                run.status = "succeeded"
         except Exception:
             await session.rollback()
             stats["failed"] += 1
@@ -647,11 +663,16 @@ async def reindex_all(
             )
         )).all()
         # Смешанный индекс КБ и материалы со сбоем извлечения пересчитываем без force.
+        incomplete = {
+            (source_type, source_id) for source_type, source_id, meta in rows
+            if (meta or {}).get("extraction_failed")
+            or (source_type == "kb_article" and (meta or {}).get("kb_part") not in {"body", "attachment"})
+        }
         already = {
             (source_type, source_id) for source_type, source_id, meta in rows
             if not (meta or {}).get("extraction_failed")
             and (source_type != "kb_article" or (meta or {}).get("kb_part") == "body")
-        }
+        } - incomplete
     else:
         already = set()
 

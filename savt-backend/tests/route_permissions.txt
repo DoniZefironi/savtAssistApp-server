@@ -6,8 +6,10 @@ POST   /admin/admins  superadmin
 DELETE /admin/admins/{user_id}  superadmin
 GET    /admin/admins/{user_id}  superadmin
 GET    /admin/audit-logs  superadmin
+GET    /admin/bot/index-status/{source_type}/{source_id}  operator
 POST   /admin/bot/prune  admin
 POST   /admin/bot/reindex  admin
+GET    /admin/bot/reindex/{job_id}  admin
 GET    /admin/cabinet-requests/additions  operator
 POST   /admin/cabinet-requests/additions/{request_id}/approve  operator
 POST   /admin/cabinet-requests/additions/{request_id}/reject  operator
