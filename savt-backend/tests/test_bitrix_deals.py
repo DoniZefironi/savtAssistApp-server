@@ -370,3 +370,33 @@ async def test_webhook_when_deal_cannot_be_loaded_creates_nothing(db_session, mo
     await hooks.handle_deal_event({"data[FIELDS][ID]": "900"})
 
     assert bitrix.created_folders == []
+
+
+async def test_recent_deal_reconciliation_creates_only_missing_projects(db_session, monkeypatch, bitrix):
+    existing, _ = await hooks.upsert_project_from_deal(db_session, deal("801", "26_801 Существующий"))
+    deleted, _ = await hooks.upsert_project_from_deal(db_session, deal("802", "26_802 Удалённый"))
+    deleted.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+    monkeypatch.setattr(settings, "bitrix_webhook_url", "https://example.test/rest/1/key")
+    monkeypatch.setattr(settings, "bitrix_production_years", "26")
+    monkeypatch.setattr(hooks, "AsyncSessionLocal", lambda: _SessionContext(db_session))
+    calls = []
+
+    async def list_deals(start, *, recent_first):
+        calls.append((start, recent_first))
+        if start == 0:
+            return [deal("801", "26_801 Переименованный"), deal("802", "26_802 Удалённый")], 50
+        return [deal("803", "26_803 Пропущенный"), deal("804", "25_804 Другой год")], 100
+
+    monkeypatch.setattr(bitrix_service, "list_deals", list_deals)
+
+    await hooks.reconcile_recent_bitrix_deals()
+    await hooks.reconcile_recent_bitrix_deals()
+
+    assert calls == [(0, True), (50, True)] * 2
+    [recovered] = await _projects(db_session, "26_803")
+    assert recovered.bitrix_deal_id == "803"
+    assert bitrix.created_folders == [existing.id, deleted.id, recovered.id]
+    assert existing.name == "26_801 Существующий"
+    assert deleted.deleted_at is not None
+    assert await _projects(db_session, "25_804") == []

@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 
 from app.services.bitrix_webhook_service import (
@@ -10,6 +12,7 @@ from app.services.bitrix_webhook_service import (
 )
 
 router = APIRouter(prefix="/webhooks/bitrix", tags=["bitrix webhooks"])
+logger = logging.getLogger(__name__)
 
 
 # Исходящий вебхук Bitrix24 на событие ONTASKCOMMENTADD — настраивается в самом
@@ -39,6 +42,10 @@ async def task_update_webhook(request: Request, background_tasks: BackgroundTask
 async def deal_webhook(request: Request, background_tasks: BackgroundTasks):
     form = dict(await request.form())
     if not verify_token(form):
+        logger.warning(
+            "Bitrix deal webhook: event=%r deal_id=%r invalid application_token",
+            str(form.get("event") or "")[:40], str(form.get("data[FIELDS][ID]") or "")[:24],
+        )
         raise HTTPException(status_code=403, detail="Invalid application_token")
     background_tasks.add_task(handle_deal_event, form)
 

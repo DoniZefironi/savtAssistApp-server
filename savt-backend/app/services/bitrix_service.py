@@ -738,7 +738,7 @@ def _deal_select_fields() -> list[str]:
     return fields
 
 
-async def list_deals(start: int = 0) -> tuple[list[dict], int | None]:
+async def list_deals(start: int = 0, *, recent_first: bool = False) -> tuple[list[dict], int | None]:
     """Одна страница сделок CRM через crm.deal.list — для разового импорта уже
     существующих сделок (app/cli.py import-bitrix-deals). Возвращает (сделки, next):
     next передаётся в следующий вызов как start, None — сделок больше нет."""
@@ -746,9 +746,10 @@ async def list_deals(start: int = 0) -> tuple[list[dict], int | None]:
         return [], None
 
     url = f"{settings.bitrix_webhook_url.rstrip('/')}/crm.deal.list.json"
-    resp = await _get_client().post(
-        url, json={"select": _deal_select_fields(), "start": start}
-    )
+    payload = {"select": _deal_select_fields(), "start": start}
+    if recent_first:
+        payload["order"] = {"DATE_MODIFY": "DESC", "ID": "DESC"}
+    resp = await _get_client().post(url, json=payload)
     if not resp.is_success:
         raise RuntimeError(f"Bitrix crm.deal.list {resp.status_code}: {resp.text}")
     data = resp.json()

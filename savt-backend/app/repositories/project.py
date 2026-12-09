@@ -232,6 +232,7 @@ class ProjectRepository(BaseRepository[Project]):
             .where(Project.production_number == production_number, Project.bitrix_deal_id.is_(None))
             .order_by(Project.id)
             .limit(1)
+            .with_for_update()
         )
         return result.scalar_one_or_none()
 
@@ -244,6 +245,12 @@ class ProjectRepository(BaseRepository[Project]):
             select(Project).where(Project.bitrix_deal_id == bitrix_deal_id)
         )
         return result.scalar_one_or_none()
+
+    async def linked_bitrix_deal_ids(self, deal_ids: list[str]) -> set[str]:
+        existing = await self.session.scalars(
+            select(Project.bitrix_deal_id).where(Project.bitrix_deal_id.in_(deal_ids))
+        )
+        return {deal_id for deal_id in existing if deal_id is not None}
 
     async def soft_delete(self, project: Project) -> None:
         project.deleted_at = datetime.now(timezone.utc)

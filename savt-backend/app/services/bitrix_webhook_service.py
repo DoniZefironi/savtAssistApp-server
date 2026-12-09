@@ -3,6 +3,8 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from sqlalchemy import func, select
+
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.schemas.chat import MessageCreateIn
@@ -246,7 +248,7 @@ async def _sync_contacts(session, project, deal_id: str) -> None:
     await ProjectContactRepository(session).replace_for_project(project.id, contacts)
 
 
-async def upsert_project_from_deal(session, deal: dict):
+async def upsert_project_from_deal(session, deal: dict, *, missing_only: bool = False):
     """Создаёт/обновляет Project по сделке Bitrix.
     Возвращает (project, created): project=None, если номер проекта не определился —
     вызывающий код просто пропускает такую сделку, ничего не логируя как ошибку.
@@ -272,15 +274,22 @@ async def upsert_project_from_deal(session, deal: dict):
     title = str(deal.get("TITLE") or "").strip() or production_number
     deal_id = str(deal.get("ID") or "").strip()
 
+    if deal_id:
+        # Вебхук, сверка и ручной импорт могут одновременно увидеть одну сделку.
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"bitrix-deal:{deal_id}", 0))))
     project_repo = ProjectRepository(session)
     # Ищем и среди мягко удалённых: проект — собственность Bitrix, пока жива
     # сделка — жив и он. Удаление в приложении (DELETE /admin/projects/{id})
     # не должно быть окончательным, пока сделку не закрыли и в CRM.
     existing = await project_repo.find_by_bitrix_deal_id(deal_id) if deal_id else None
+    if missing_only and existing is not None:
+        return existing, False
     if existing is None:
         existing = await project_repo.find_unlinked_by_production_number(production_number)
 
     if existing is not None:
+        if missing_only and existing.deleted_at is not None:
+            return existing, False
         if deal_id and existing.bitrix_deal_id != deal_id:
             existing.bitrix_deal_id = deal_id
         resurrected = existing.deleted_at is not None
@@ -336,19 +345,60 @@ async def handle_deal_event(form: dict) -> None:
 
     from app.services import bitrix_service
 
+    event = str(form.get("event") or "unknown")[:40]
+    _log.info("Bitrix deal webhook: event=%r deal_id=%r accepted", event, deal_id)
     deal = await bitrix_service.get_deal(deal_id)
     if not deal:
         _log.info("Bitrix deal webhook: не удалось получить сделку %s", deal_id)
         return
-
-    async with AsyncSessionLocal() as session:
-        project, created = await upsert_project_from_deal(session, deal)
-
     title = deal.get("TITLE")
+    if not extract_production_number(deal):
+        _log.info("Bitrix deal webhook: номер проекта не определился, сделка %s (%r)", deal_id, title)
+        return
+
+    try:
+        async with AsyncSessionLocal() as session:
+            project, created = await upsert_project_from_deal(session, deal)
+    except Exception:
+        _log.exception("Bitrix deal webhook: ошибка обработки сделки %s", deal_id)
+        return
+
     if project is None:
-        _log.info("Bitrix deal webhook: номер проекта не определился для сделки '%s'", title)
+        _log.info("Bitrix deal webhook: сделка %s (%r) не сохранена", deal_id, title)
     elif created:
-        _log.info("Bitrix deal webhook: создан проект id=%s ('%s')", project.id, title)
+        _log.info("Bitrix deal webhook: сделка %s → создан проект id=%s (%r)", deal_id, project.id, title)
+    else:
+        _log.info("Bitrix deal webhook: сделка %s → обновлён проект id=%s", deal_id, project.id)
+
+
+async def reconcile_recent_bitrix_deals() -> None:
+    """Проверяет до 100 последних изменённых сделок и восстанавливает пропуски."""
+    if not settings.bitrix_webhook_url or not settings.bitrix_project_code_key:
+        return
+
+    from app.repositories.project import ProjectRepository
+    from app.services import bitrix_service
+
+    start = 0
+    for _ in range(2):  # crm.deal.list отдаёт до 50 сделок за запрос.
+        page, next_start = await bitrix_service.list_deals(start, recent_first=True)
+        deals = {str(deal["ID"]): deal for deal in page if deal.get("ID") and extract_production_number(deal)}
+        if deals:
+            async with AsyncSessionLocal() as session:
+                linked = await ProjectRepository(session).linked_bitrix_deal_ids(list(deals))
+            for deal_id, deal in deals.items():
+                if deal_id in linked:
+                    continue
+                try:
+                    async with AsyncSessionLocal() as session:
+                        project, created = await upsert_project_from_deal(session, deal, missing_only=True)
+                        if created:
+                            _log.info("Bitrix deal reconcile: сделка %s → создан проект id=%s", deal_id, project.id)
+                except Exception:
+                    _log.exception("Bitrix deal reconcile: ошибка обработки сделки %s", deal_id)
+        if next_start is None:
+            break
+        start = next_start
 
 async def handle_reclamation_webhook(form: dict) -> None:
     """Обрабатывает ONCRMDYNAMICITEMUPDATE — общее событие на изменение
