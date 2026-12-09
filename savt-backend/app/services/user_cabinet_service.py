@@ -131,26 +131,27 @@ class UserCabinetService:
         await self.session.commit()
         return request.id
 
-    # Добавление ШУ по кур-коду — напрямую, в обход проекта (см.
-    # app/models/user_cabinet.py). user_has_access уже проверяет оба пути
-    # доступа разом (UserProject на проект ШУ ИЛИ UserCabinet напрямую, см.
-    # CabinetRepository.get_accessible_for_user) — если ШУ уже доступен через
-    # проект, который пользователь успел добавить раньше, вторая, прямая
-    # привязка здесь не нужна и не создаётся.
+    # Старый QR может указывать сразу на несколько ШУ.
     async def add_by_qr(self, user_id: int, unique_code: str, *, legacy_qr_url: str | None = None) -> dict:
         if legacy_qr_url is None:
             cabinet = await self.cabinet_repo.find_by_code(unique_code)
+            cabinet_ids = [cabinet.id] if cabinet is not None else []
         else:
-            cabinet = await self.cabinet_repo.find_by_legacy_qr_url(legacy_qr_url)
-        if cabinet is None:
+            cabinet_ids = await self.cabinet_repo.list_ids_by_legacy_qr_url(legacy_qr_url)
+        if not cabinet_ids:
             raise NotFoundError("ШУ с таким кодом не найден")
 
-        if await self.cabinet_repo.user_has_access(user_id, cabinet.id):
-            raise AlreadyExistsError("Этот ШУ уже есть в вашем списке")
+        added = await self.user_cabinet_repo.link_missing(user_id, cabinet_ids)
+        if not added:
+            message = (
+                "Этот ШУ уже есть в вашем списке" if len(cabinet_ids) == 1
+                else "Все ШУ по этому QR уже есть в вашем списке"
+            )
+            raise AlreadyExistsError(message)
 
-        await self.user_cabinet_repo.create(user_id, cabinet.id)
         await self.session.commit()
-        return {"status": "linked", "message": "ШУ успешно добавлен"}
+        message = "ШУ успешно добавлен" if len(added) == 1 else f"Добавлено шкафов: {len(added)}"
+        return {"status": "linked", "message": message}
 
     # Пользователь сам убирает ШУ, добавленный отдельно от проекта (как выход из
     # проекта, но для одного ШУ). Если ШУ доступен ему через проект — убрать его

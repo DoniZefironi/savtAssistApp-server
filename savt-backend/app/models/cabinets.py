@@ -9,7 +9,7 @@ class Cabinet(Base):
     __tablename__ = "cabinets"
     __table_args__ = (
         Index(
-            "ix_cabinets_legacy_qr_url", "legacy_qr_url", unique=True,
+            "ix_cabinets_legacy_qr_url", "legacy_qr_url",
             postgresql_where=text("deleted_at IS NULL AND legacy_qr_url IS NOT NULL"),
         ),
     )

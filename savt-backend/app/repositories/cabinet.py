@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import delete, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cabinet_addition_request import CabinetAdditionRequest
@@ -296,11 +297,11 @@ class CabinetRepository(BaseRepository[Cabinet]):
         )
         return result.scalar_one_or_none()
 
-    async def find_by_legacy_qr_url(self, url: str) -> Cabinet | None:
-        result = await self.session.execute(
-            select(Cabinet).where(Cabinet.legacy_qr_url == url, Cabinet.deleted_at.is_(None))
+    async def list_ids_by_legacy_qr_url(self, url: str) -> list[int]:
+        result = await self.session.scalars(
+            select(Cabinet.id).where(Cabinet.legacy_qr_url == url, Cabinet.deleted_at.is_(None))
         )
-        return result.scalar_one_or_none()
+        return list(result)
 
     # Пользователи с доступом к ШУ — участники проекта, которому принадлежит
     # шкаф (если есть), ОБЪЕДИНЁННЫЕ с теми, у кого прямое владение (UserCabinet,
@@ -344,11 +345,22 @@ class UserCabinetRepository:
         )
         return result.scalar_one_or_none()
 
-    async def create(self, user_id: int, cabinet_id: int) -> UserCabinet:
-        obj = UserCabinet(user_id=user_id, cabinet_id=cabinet_id)
-        self.session.add(obj)
-        await self.session.flush()
-        return obj
+    async def link_missing(self, user_id: int, cabinet_ids: list[int]) -> list[int]:
+        has_project_access = exists(
+            select(UserProject.id).where(
+                UserProject.user_id == user_id, UserProject.project_id == Cabinet.project_id,
+            )
+        )
+        candidates = select(literal(user_id), Cabinet.id).where(
+            Cabinet.id.in_(cabinet_ids), Cabinet.deleted_at.is_(None), ~has_project_access,
+        ).order_by(Cabinet.id)
+        added = await self.session.scalars(
+            insert(UserCabinet)
+            .from_select(["user_id", "cabinet_id"], candidates)
+            .on_conflict_do_nothing(constraint="uq_user_cabinet")
+            .returning(UserCabinet.cabinet_id)
+        )
+        return list(added)
 
     async def delete(self, obj: UserCabinet) -> None:
         await self.session.delete(obj)

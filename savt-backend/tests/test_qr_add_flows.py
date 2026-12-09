@@ -15,7 +15,7 @@ from app.models.chat import Chat
 from app.models.notification import Notification
 from app.models.user_cabinet import UserCabinet
 from app.models.user_project import UserProject
-from app.repositories.cabinet import CabinetRepository
+from app.repositories.cabinet import CabinetRepository, UserCabinetRepository
 from app.schemas.cabinet import AddCabinetByQrIn
 from app.schemas.project import AddProjectByQrIn
 from app.services.user_cabinet_service import UserCabinetService
@@ -84,17 +84,48 @@ async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_us
     assert already_linked.status_code == 409
 
 
-async def test_drive_folder_cannot_be_registered_to_two_cabinets(api, db_session, make_cabinet, tokens):
-    folder = "https://drive.google.com/drive/folders/SavtFolderId_duplicate"
-    owner = await make_cabinet(legacy_qr_url=folder)
-    other = await make_cabinet()
-    expected_detail = f"Этот старый QR уже привязан к ШУ {owner.object_number} (ID {owner.id})"
-    await db_session.commit()
+async def test_one_drive_qr_adds_all_active_cabinets(api, make_cabinet, tokens):
+    folder = "https://drive.google.com/drive/folders/SavtFolderId_group"
+    first = await make_cabinet(legacy_qr_url=folder)
+    second = await make_cabinet()
+    await make_cabinet(legacy_qr_url=folder, deleted_at=datetime.now(timezone.utc))
     headers = {"Authorization": f"Bearer {tokens['admin']}"}
 
-    response = await api.patch(f"/admin/cabinets/{other.id}", json={"legacy_qr_url": folder}, headers=headers)
-    assert response.status_code == 409
-    assert response.json()["detail"] == expected_detail
+    response = await api.patch(
+        f"/admin/cabinets/{second.id}", json={"legacy_qr_url": f"{folder}?usp=sharing"}, headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["legacy_qr_url"] == folder
+
+    user_headers = {"Authorization": f"Bearer {tokens['user']}"}
+    linked = await api.post("/cabinets/add-by-qr", json={"qr_data": folder}, headers=user_headers)
+    assert linked.status_code == 200
+    assert linked.json() == {"status": "linked", "message": "Добавлено шкафов: 2"}
+    cabinets = (await api.get("/cabinets", headers=user_headers)).json()
+    assert {item["cabinet_id"] for item in cabinets} == {first.id, second.id}
+    repeated = await api.post("/cabinets/add-by-qr", json={"qr_data": folder}, headers=user_headers)
+    assert repeated.status_code == 409
+
+
+async def test_shared_qr_only_creates_missing_links(
+    db_session, make_user, make_project, make_cabinet, link_user_project, link_user_cabinet,
+):
+    folder = "https://drive.google.com/drive/folders/SavtFolderId_partial"
+    user = await make_user()
+    project = await make_project()
+    through_project = await make_cabinet(project_id=project.id, legacy_qr_url=folder)
+    directly_linked = await make_cabinet(legacy_qr_url=folder)
+    missing = await make_cabinet(legacy_qr_url=folder)
+    await link_user_project(user, project)
+    await link_user_cabinet(user, directly_linked)
+
+    result = await UserCabinetService(db_session).add_by_qr(user.id, "", legacy_qr_url=folder)
+
+    assert result["status"] == "linked"
+    links = await UserCabinetRepository(db_session).list_for_user_in_cabinets(
+        user.id, [through_project.id, directly_linked.id, missing.id],
+    )
+    assert {link.cabinet_id for link in links} == {directly_linked.id, missing.id}
 
 
 async def test_drive_folder_can_be_registered_again_after_cabinet_deletion(api, make_cabinet, tokens):
