@@ -2,9 +2,10 @@ import asyncio
 import logging
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.background import spawn
@@ -70,17 +71,17 @@ def _doc_image_too_small(img) -> bool:
     return width < _MIN_DOC_IMAGE_DIMENSION and height < _MIN_DOC_IMAGE_DIMENSION
 
 
-def _pdf_page_text_and_images(reader, page_num: int, want_images: bool) -> tuple[str, list]:
+def _pdf_page_text_and_images(reader, page_num: int, want_images: bool) -> tuple[str, Iterable]:
     """Текст и картинки одной страницы. Нагружает процессор, поэтому вызывается через
     asyncio.to_thread: прямо в цикле событий большой PDF останавливал бы весь API."""
     page = reader.pages[page_num]
     text = (page.extract_text() or "").strip()
-    images: list = []
+    images: Iterable = ()
     if want_images and (settings.bot_document_vision_enabled or not text):
         try:
-            images = list(page.images)
+            images = page.images
         except Exception:
-            images = []
+            logger.warning("Не удалось получить изображения страницы %d PDF", page_num + 1)
     return text, images
 
 
@@ -103,8 +104,15 @@ async def _parse_pdf(path: Path) -> str:
         if text:
             parts.append(text)
 
-        for img in images:
-            if images_analyzed >= _MAX_DOC_IMAGES_ANALYZED:
+        image_iterator = iter(images)
+        while images_analyzed < _MAX_DOC_IMAGES_ANALYZED:
+            try:
+                # pypdf декодирует картинку при обращении к итератору.
+                img = await asyncio.to_thread(next, image_iterator, None)
+            except Exception:
+                logger.exception("Не удалось прочитать изображение на странице %d файла %s", page_num + 1, path)
+                break
+            if img is None:
                 break
             if _doc_image_too_small(img):
                 continue
@@ -538,6 +546,7 @@ async def index_document(session: AsyncSession, doc: Document) -> None:
         )
         return
     await _release_connection(session)
+    logger.info("Индексация документа id=%s, размер=%s байт", doc.id, doc.file_size_bytes)
     text = await _extract_text(doc.file_url)
     # Не удалось извлечь текст (нераспознанный формат, битый файл, документ без
     # текстового слоя и т.п.) — индексируем хотя бы заголовок, чтобы бот вообще
@@ -660,22 +669,26 @@ async def reindex_all(
     stats = {"faq": 0, "kb_article": 0, "document": 0, "skipped": 0, "failed": 0}
 
     if not force:
-        rows = (await session.execute(
-            select(Embedding.source_type, Embedding.source_id, Embedding.meta).where(
-                Embedding.index_model == settings.knowledge_index,
-            )
-        )).all()
-        # Смешанный индекс КБ и материалы со сбоем извлечения пересчитываем без force.
-        incomplete = {
-            (source_type, source_id) for source_type, source_id, meta in rows
-            if (meta or {}).get("extraction_failed")
-            or (source_type == "kb_article" and (meta or {}).get("kb_part") not in {"body", "attachment"})
-        }
-        already = {
-            (source_type, source_id) for source_type, source_id, meta in rows
-            if not (meta or {}).get("extraction_failed")
-            and (source_type != "kb_article" or (meta or {}).get("kb_part") == "body")
-        } - incomplete
+        kb_part = Embedding.meta["kb_part"].as_string()
+        incomplete = or_(
+            Embedding.meta["extraction_failed"].as_boolean().is_(True),
+            and_(
+                Embedding.source_type == "kb_article",
+                or_(kb_part.is_(None), kb_part.not_in(("body", "attachment"))),
+            ),
+        )
+        indexed = or_(Embedding.source_type != "kb_article", kb_part == "body")
+        # PostgreSQL агрегирует метаданные по источнику. API получает только
+        # пары тип/ID, а не JSON всех фрагментов индекса.
+        statement = (
+            select(Embedding.source_type, Embedding.source_id)
+            .where(Embedding.index_model == settings.knowledge_index)
+            .group_by(Embedding.source_type, Embedding.source_id)
+            .having(func.bool_or(indexed), ~func.bool_or(incomplete))
+        )
+        scope_types = {"knowledge": ("faq", "kb_article"), "all": ("faq", "kb_article", "document")}
+        statement = statement.where(Embedding.source_type.in_(scope_types.get(scope, (scope,))))
+        already = set((await session.execute(statement)).tuples())
     else:
         already = set()
 

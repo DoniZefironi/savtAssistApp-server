@@ -38,8 +38,8 @@ services:
     # забирает память всего сервера (5,3 ГБ, из них до 2,5 ГБ у ClamAV), а с подкачкой на 4 ГБ
     # вместо быстрого перезапуска долго тормозит всё. memswap_limit равен mem_limit: подкачка
     # api запрещена, при превышении его быстро убивает, restart поднимает заново
-    mem_limit: 1200m
-    memswap_limit: 1200m
+    mem_limit: ${API_MEMORY_LIMIT:-1200m}
+    memswap_limit: ${API_MEMORY_LIMIT:-1200m}
     env_file:
       - .env
     volumes:

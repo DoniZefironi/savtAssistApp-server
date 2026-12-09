@@ -178,6 +178,20 @@ async def test_pdf_image_analysis_is_limited_and_failures_are_survived(fakes, mo
     assert "Текст" in text                                         # сбой картинки не теряет текст страницы
 
 
+async def test_pdf_stops_decoding_images_at_the_analysis_limit(fakes, monkeypatch):
+    def images():
+        for _ in range(bot_indexer._MAX_DOC_IMAGES_ANALYZED):
+            yield _fake_image()
+        pytest.fail("Images after the limit should not be decoded")
+
+    pages = [_FakePage("Текст", images())]
+    monkeypatch.setattr("pypdf.PdfReader", lambda path: SimpleNamespace(pages=pages))
+
+    await bot_indexer._parse_pdf(Path("big.pdf"))
+
+    assert len(fakes.described) == bot_indexer._MAX_DOC_IMAGES_ANALYZED
+
+
 def test_image_helpers():
     assert bot_indexer._doc_image_mime_type(_fake_image(fmt="WEBP")) == "image/webp"
     assert bot_indexer._doc_image_mime_type(_fake_image(fmt="TIFF")) == "image/png"
