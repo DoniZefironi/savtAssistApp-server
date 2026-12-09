@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Double, Integer, String, DateTime, ForeignKey, func, Text
+from sqlalchemy import Double, Integer, String, DateTime, ForeignKey, Index, func, text, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -7,6 +7,12 @@ from app.database import Base
 
 class Cabinet(Base):
     __tablename__ = "cabinets"
+    __table_args__ = (
+        Index(
+            "ix_cabinets_legacy_qr_url", "legacy_qr_url", unique=True,
+            postgresql_where=text("deleted_at IS NULL AND legacy_qr_url IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # админская группировка по проекту (не влияет на владельцев ШУ)
@@ -18,7 +24,7 @@ class Cabinet(Base):
     # (Fernet от номера сделки Bitrix), у ШУ нет внешнего источника номера для
     # обратимого шифрования, поэтому просто непрозрачный случайный код
     unique_code: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
-    legacy_qr_url: Mapped[str | None] = mapped_column(String(200), unique=True, index=True)
+    legacy_qr_url: Mapped[str | None] = mapped_column(String(200))
     # модель ШУ
     type: Mapped[str] = mapped_column(String(100), index=True)
     # номер объекта

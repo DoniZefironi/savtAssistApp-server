@@ -132,6 +132,8 @@ class CabinetService:
         if cabinet is None:
             raise NotFoundError("ШУ не найден")
         changed = data.model_dump(exclude_unset=True)
+        if "legacy_qr_url" in changed and cabinet.deleted_at is not None:
+            raise NotFoundError("ШУ не найден")
         if "type" in changed and changed["type"]:
             changed["type"] = await _resolve_type(self.session, changed["type"])
         if changed.get("mqtt_topic"):
@@ -149,6 +151,11 @@ class CabinetService:
             if getattr(exc.orig.__cause__, "constraint_name", None) != "ix_cabinets_legacy_qr_url":
                 raise
             await self.session.rollback()
+            owner = await self.repo.find_by_legacy_qr_url(changed["legacy_qr_url"])
+            if owner is not None and owner.id != cabinet_id:
+                raise AlreadyExistsError(
+                    f"Этот старый QR уже привязан к ШУ {owner.object_number} (ID {owner.id})"
+                ) from exc
             raise AlreadyExistsError("Этот старый QR уже привязан к другому ШУ") from exc
         await self.session.refresh(cabinet)
 

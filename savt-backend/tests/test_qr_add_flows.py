@@ -66,6 +66,11 @@ async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_us
     saved = await api.patch(admin_path, json={"legacy_qr_url": f"{folder}?usp=sharing"}, headers=admin_headers)
     assert saved.status_code == 200
     assert saved.json()["legacy_qr_url"] == folder
+    reopened = await api.get(admin_path, headers=admin_headers)
+    assert reopened.json()["legacy_qr_url"] == folder
+    saved_again = await api.patch(admin_path, json={"legacy_qr_url": f"{folder}/?usp=drive_link"}, headers=admin_headers)
+    assert saved_again.status_code == 200
+    assert saved_again.json()["legacy_qr_url"] == folder
 
     wrong_host = folder.replace("drive.google.com", "drive.google.com.example.com")
     invalid = await api.post("/cabinets/add-by-qr", json={"qr_data": wrong_host}, headers=user_headers)
@@ -79,14 +84,36 @@ async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_us
     assert already_linked.status_code == 409
 
 
-async def test_drive_folder_cannot_be_registered_to_two_cabinets(api, make_cabinet, tokens):
+async def test_drive_folder_cannot_be_registered_to_two_cabinets(api, db_session, make_cabinet, tokens):
     folder = "https://drive.google.com/drive/folders/SavtFolderId_duplicate"
-    await make_cabinet(legacy_qr_url=folder)
+    owner = await make_cabinet(legacy_qr_url=folder)
     other = await make_cabinet()
+    expected_detail = f"Этот старый QR уже привязан к ШУ {owner.object_number} (ID {owner.id})"
+    await db_session.commit()
     headers = {"Authorization": f"Bearer {tokens['admin']}"}
 
     response = await api.patch(f"/admin/cabinets/{other.id}", json={"legacy_qr_url": folder}, headers=headers)
     assert response.status_code == 409
+    assert response.json()["detail"] == expected_detail
+
+
+async def test_drive_folder_can_be_registered_again_after_cabinet_deletion(api, make_cabinet, tokens):
+    folder = "https://drive.google.com/drive/folders/SavtFolderId_archived"
+    archived = await make_cabinet(legacy_qr_url=folder, deleted_at=datetime.now(timezone.utc))
+    cabinet = await make_cabinet()
+    headers = {"Authorization": f"Bearer {tokens['admin']}"}
+
+    saved = await api.patch(f"/admin/cabinets/{cabinet.id}", json={"legacy_qr_url": folder}, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["legacy_qr_url"] == folder
+    old = await api.get(f"/admin/cabinets/{archived.id}", headers=headers)
+    assert old.json()["legacy_qr_url"] == folder
+
+    user_headers = {"Authorization": f"Bearer {tokens['user']}"}
+    linked = await api.post("/cabinets/add-by-qr", json={"qr_data": folder}, headers=user_headers)
+    assert linked.status_code == 200
+    cabinets = (await api.get("/cabinets", headers=user_headers)).json()
+    assert [item["cabinet_id"] for item in cabinets] == [cabinet.id]
 
 
 async def test_add_cabinet_by_qr_creates_direct_binding(db_session, make_user, make_cabinet):
