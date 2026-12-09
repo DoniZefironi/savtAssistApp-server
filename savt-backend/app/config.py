@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     # же foundationModels, что у обычного complete(). YandexGPT сама картинки не
     # понимает, поэтому здесь сторонняя модель, хостящаяся у Yandex AI Studio
     yandex_vision_model: str = "gemma-3-27b-it"
+    bot_document_vision_enabled: bool = True
 
     yandex_storage_bucket: str = ""
     yandex_storage_access_key_id: str = ""

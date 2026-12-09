@@ -142,6 +142,25 @@ async def test_pdf_images_are_ocred_on_scans_and_described_next_to_text(fakes, m
     assert len(fakes.ocr) == 1 and fakes.described == ["image/jpeg"]   # маленькая иконка пропущена
 
 
+async def test_pdf_keeps_scan_ocr_when_document_vision_is_disabled(fakes, monkeypatch):
+    class TextPage(_FakePage):
+        def __init__(self):
+            self._text = "Описание узла"
+
+        @property
+        def images(self):
+            pytest.fail("Text page images should not be loaded")
+
+    pages = [TextPage(), _FakePage("", [_fake_image()])]
+    monkeypatch.setattr(bot_indexer.settings, "bot_document_vision_enabled", False)
+    monkeypatch.setattr("pypdf.PdfReader", lambda path: SimpleNamespace(pages=pages))
+
+    text = await bot_indexer._parse_pdf(Path("example.pdf"))
+
+    assert "Описание узла" in text and "Текст со скана" in text
+    assert len(fakes.ocr) == 1 and not fakes.described
+
+
 async def test_pdf_image_analysis_is_limited_and_failures_are_survived(fakes, monkeypatch):
     pages = [_FakePage("Текст", [_fake_image() for _ in range(20)])]
     monkeypatch.setattr("pypdf.PdfReader", lambda path: SimpleNamespace(pages=pages))
@@ -205,6 +224,16 @@ async def test_docx_pictures_are_described_unless_tiny(fakes):
     assert "[Изображение в документе]: Схема подключения насоса" in with_picture
     assert "[Изображение" not in without
     assert fakes.described == ["image/png"]
+
+
+async def test_docx_keeps_text_when_document_vision_is_disabled(fakes, monkeypatch):
+    path = fakes.root / "documents" / "manual.docx"
+    _make_docx(path, with_image=_png((300, 300)))
+    monkeypatch.setattr(bot_indexer.settings, "bot_document_vision_enabled", False)
+
+    text = await bot_indexer._parse_docx(path)
+
+    assert "Вводный абзац" in text and not fakes.described
 
 
 async def test_unreadable_docx_picture_goes_through_libreoffice(fakes, monkeypatch):

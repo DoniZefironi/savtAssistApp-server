@@ -76,7 +76,7 @@ def _pdf_page_text_and_images(reader, page_num: int, want_images: bool) -> tuple
     page = reader.pages[page_num]
     text = (page.extract_text() or "").strip()
     images: list = []
-    if want_images:
+    if want_images and (settings.bot_document_vision_enabled or not text):
         try:
             images = list(page.images)
         except Exception:
@@ -223,6 +223,9 @@ def _read_docx(path: Path) -> tuple[list[str], list[tuple[bytes, str]]]:
                     parts.append(row_text)
         elif block.text.strip():
             parts.append(block.text)
+
+    if not settings.bot_document_vision_enabled:
+        return parts, []
 
     try:
         images = _docx_image_blobs(doc)
