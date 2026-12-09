@@ -388,14 +388,14 @@ async def test_bot_maintenance_over_http(api, staff):
 
 
 @pytest.mark.parametrize("failures, expected", [(0, "succeeded"), (2, "completed_with_errors"), (None, "failed")])
-async def test_bot_reindex_status_over_http(api, staff, monkeypatch, failures, expected):
+async def test_bot_reindex_status_over_http(api, staff, db_session, monkeypatch, failures, expected):
     from contextlib import asynccontextmanager
 
     pending = []
 
     @asynccontextmanager
     async def session():
-        yield None
+        yield db_session
 
     async def reindex(*args, **kwargs):
         if failures is None:
@@ -414,6 +414,24 @@ async def test_bot_reindex_status_over_http(api, staff, monkeypatch, failures, e
     assert result["status"] == expected
     assert result["finished_at"]
     assert result["stats"] == (None if failures is None else {"faq": 1, "failed": failures})
+
+
+async def test_bot_reindex_status_survives_worker_loss(api, staff, db_session):
+    from uuid import uuid4
+    from app.models.bot_reindex_job import BotReindexJob
+
+    job_id = uuid4()
+    db_session.add(BotReindexJob(
+        id=job_id, status="running",
+        heartbeat_at=datetime.now(timezone.utc) - timedelta(minutes=3),
+    ))
+    await db_session.commit()
+
+    path = f"/admin/bot/reindex/{job_id}"
+    first = (await api.get(path, headers=staff.a)).json()
+    assert first["status"] == "failed"
+    assert first["finished_at"]
+    assert (await api.get(path, headers=staff.a)).json() == first
 
 
 async def test_document_index_status_over_http(api, staff, db_session, make_document, monkeypatch):

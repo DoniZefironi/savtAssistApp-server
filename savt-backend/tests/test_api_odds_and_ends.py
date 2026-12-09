@@ -279,7 +279,7 @@ async def test_admin_reindex_tasks(db_session, monkeypatch):
     assert done == [("kb", article.id), ("faq", entry.id)]
 
     tasks.clear()
-    await admin_bot.reindex(force=True, scope="faq", project_id=None, _=None)
+    await admin_bot.reindex(force=True, scope="faq", project_id=None, _=None, session=db_session)
     await tasks[0]
     assert done[-1] == ("all", True, "faq", None)
 

@@ -32,6 +32,7 @@ from app.models.kb_article_attachment import KbArticleAttachment
 from app.models.user_favorite import UserFavorite
 from app.models.warranty_notif_log import ProjectWarrantyNotifLog, WarrantyNotifLog
 from app.models.embedding import Embedding
+from app.models.bot_reindex_job import BotReindexJob
 from app.models.chat_user_settings import ChatUserSettings
 from app.models.chat_pinned_message import ChatPinnedMessage
 from app.models.pinned_chat import PinnedChat
@@ -63,7 +64,8 @@ __all__ = [
     "Tag", "KbCategory", "KbArticle", "FaqCategory", "FaqEntry",
     "DeviceToken", "NotificationSettings", "AuditLog", "Notification",
     "DocumentTag", "KbArticleTag", "CabinetTag", "KbArticleAttachment", "UserFavorite",
-    "ProjectWarrantyNotifLog", "WarrantyNotifLog", "Embedding", "ChatUserSettings", "ChatPinnedMessage", "PinnedChat",
+    "ProjectWarrantyNotifLog", "WarrantyNotifLog", "Embedding", "BotReindexJob",
+    "ChatUserSettings", "ChatPinnedMessage", "PinnedChat",
     "Project", "UserProject", "ProjectContact",
     "MessengerLink", "PhoneChangeRequest", "PendingRegistration", "RegistrationRequest",
     "PasswordResetRequest", "PromoMessage", "PromoScheduleSettings",

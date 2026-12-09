@@ -1,9 +1,12 @@
+import asyncio
 import logging
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -11,6 +14,7 @@ from app.core.background import spawn
 from app.core.constants import RoleName
 from app.core.dependencies import get_session, require_role
 from app.database import AsyncSessionLocal
+from app.models.bot_reindex_job import BotReindexJob
 from app.models.document import Document
 from app.models.embedding import Embedding
 from app.models.faq_entry import FaqEntry
@@ -22,6 +26,23 @@ from app.services.bot_indexer import prune_orphaned, reindex_all
 router = APIRouter(prefix="/admin/bot", tags=["admin: bot"])
 
 _log = logging.getLogger(__name__)
+_HEARTBEAT_SECONDS = 30
+_JOB_STALE_AFTER = timedelta(minutes=2)
+
+
+def _running_job(job_id: UUID):
+    return update(BotReindexJob).where(BotReindexJob.id == job_id, BotReindexJob.status == "running")
+
+
+async def _refresh_job_heartbeat(job_id: UUID) -> None:
+    while True:
+        await asyncio.sleep(_HEARTBEAT_SECONDS)
+        try:
+            async with AsyncSessionLocal() as session:
+                await session.execute(_running_job(job_id).values(heartbeat_at=func.now()))
+                await session.commit()
+        except Exception:
+            _log.exception("Не удалось обновить статус задачи индексации %s", job_id)
 
 
 # force=true на заметном объёме данных — это десятки/сотни синхронных вызовов
@@ -39,23 +60,33 @@ async def reindex(
         description="только документы этого проекта (и его дочерних/ШУ) — имеет смысл только со scope=document или all",
     ),
     _: User = Depends(require_role(RoleName.ADMIN)),
+    session: AsyncSession = Depends(get_session),
 ):
     job_id = uuid4()
-    run = indexing_status.begin(job_id)
+    session.add(BotReindexJob(id=job_id, status="running"))
+    await session.commit()
 
     async def _task():
+        heartbeat = asyncio.create_task(_refresh_job_heartbeat(job_id))
+        stats = None
+        job_status = "failed"
         try:
-            with indexing_status.track(job_id, run):
-                async with AsyncSessionLocal() as session:
-                    stats = await reindex_all(session, force=force, scope=scope, project_id=project_id)
-                run.stats = stats
-                run.status = "completed_with_errors" if stats.get("failed") else "succeeded"
-                _log.info(
-                    "Переиндексация завершена (force=%s, scope=%s, project_id=%s): %s",
-                    force, scope, project_id, stats,
-                )
+            async with AsyncSessionLocal() as work_session:
+                stats = await reindex_all(work_session, force=force, scope=scope, project_id=project_id)
+            job_status = "completed_with_errors" if stats.get("failed") else "succeeded"
+            _log.info("Переиндексация %s завершена: %s", job_id, stats)
         except Exception:
-            _log.exception("Переиндексация (force=%s, scope=%s, project_id=%s) не удалась", force, scope, project_id)
+            _log.exception("Переиндексация %s не удалась", job_id)
+        finally:
+            heartbeat.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat
+            async with AsyncSessionLocal() as status_session:
+                await status_session.execute(
+                    _running_job(job_id).values(status=job_status, finished_at=func.now(), stats=stats)
+                )
+                await status_session.commit()
+
     spawn(_task())
     return {"status": "started", "job_id": job_id, "message": "Индексация запущена в фоне"}
 
@@ -65,10 +96,19 @@ async def reindex_status(
     job_id: UUID,
     response: Response,
     _: User = Depends(require_role(RoleName.ADMIN)),
+    session: AsyncSession = Depends(get_session),
 ):
-    run = indexing_status.get(job_id)
+    run = await session.get(BotReindexJob, job_id)
     if run is None:
         raise HTTPException(404, "Задача индексации не найдена")
+    cutoff = datetime.now(timezone.utc) - _JOB_STALE_AFTER
+    if run.status == "running" and run.heartbeat_at < cutoff:
+        await session.execute(
+            _running_job(job_id).where(BotReindexJob.heartbeat_at < cutoff)
+            .values(status="failed", finished_at=func.now())
+        )
+        await session.commit()
+        await session.refresh(run)
     response.headers["Cache-Control"] = "no-store"
     return {
         "job_id": job_id, "status": run.status,
