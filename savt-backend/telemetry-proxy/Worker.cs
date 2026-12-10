@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
@@ -32,10 +34,24 @@ public class Worker(
     // перезапрашивается реже (TargetsPollIntervalSeconds) — не долбить сервер
     // тем же вопросом, пока подключения и так живы
     private static readonly TimeSpan ReconnectCheckInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BrokerConnectTimeout = TimeSpan.FromSeconds(10);
+    private const int MaxConcurrentConnections = 4;
+
+    private sealed class BrokerConnection(TelemetryTarget target) : IDisposable
+    {
+        public TelemetryTarget Target { get; } = target;
+        public IMqttClient? Client { get; set; }
+
+        public void Dispose()
+        {
+            Client?.Dispose();
+            Client = null;
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var connections = new Dictionary<int, (IMqttClient Client, TelemetryTarget Target)>();
+        var connections = new Dictionary<int, BrokerConnection>();
         var lastDiscovery = DateTimeOffset.MinValue;
         // Пока ни разу не получилось получить список брокеров (например api ещё не
         // успел подняться сразу после рестарта) — повторяем быстро (раз в 5с), а не
@@ -59,30 +75,34 @@ public class Worker(
                     lastDiscovery = DateTimeOffset.UtcNow;
                 }
 
-                await ReconnectStaleAsync(connections, stoppingToken);
+                await Parallel.ForEachAsync(
+                    connections.Values.Where(connection => connection.Client?.IsConnected != true),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = MaxConcurrentConnections,
+                        CancellationToken = stoppingToken,
+                    },
+                    (connection, _) => ConnectAndSubscribeAsync(connection, stoppingToken)
+                );
 
                 await Task.Delay(ReconnectCheckInterval, stoppingToken);
             }
         }
         finally
         {
-            foreach (var (client, _) in connections.Values)
+            foreach (var connection in connections.Values)
             {
-                if (client.IsConnected)
-                {
-                    await client.DisconnectAsync(cancellationToken: CancellationToken.None);
-                }
-                client.Dispose();
+                connection.Dispose();
             }
         }
     }
 
-    // Сверяет актуальный список брокеров с уже открытыми подключениями:
-    // закрывает лишние/изменившиеся, открывает новые. Возвращает false, если
+    // Сверяет актуальный список брокеров, закрывает лишние и изменившиеся
+    // подключения и добавляет новые цели. Возвращает false, если
     // список вообще не удалось получить (api недоступен) — ExecuteAsync тогда
     // повторяет попытку быстрее, а не ждёт полный интервал опроса
     private async Task<bool> RefreshTargetsAsync(
-        Dictionary<int, (IMqttClient Client, TelemetryTarget Target)> connections, CancellationToken stoppingToken
+        Dictionary<int, BrokerConnection> connections, CancellationToken stoppingToken
     )
     {
         List<TelemetryTarget> targets;
@@ -90,7 +110,7 @@ public class Worker(
         {
             targets = await FetchTargetsAsync(stoppingToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
             logger.LogError(ex, "Не удалось получить список брокеров с сервера");
             return false;
@@ -101,7 +121,8 @@ public class Worker(
         // закрыть то, чего больше нет в списке, или у чего сменился брокер/топик/логин
         foreach (var cabinetId in connections.Keys.ToList())
         {
-            var (client, oldTarget) = connections[cabinetId];
+            var connection = connections[cabinetId];
+            var oldTarget = connection.Target;
             var stillValid = targetsById.TryGetValue(cabinetId, out var current) && TargetEquals(current, oldTarget);
             if (stillValid)
             {
@@ -112,22 +133,14 @@ public class Worker(
                 "Отключаюсь от ШУ {CabinetId} ({Host}:{Port}) — конфиг изменился или ШУ убран",
                 cabinetId, oldTarget.Host, oldTarget.Port
             );
-            if (client.IsConnected)
-            {
-                await client.DisconnectAsync(cancellationToken: CancellationToken.None);
-            }
-            client.Dispose();
+            connection.Dispose();
             connections.Remove(cabinetId);
         }
 
         // открыть то, чего ещё нет
         foreach (var target in targets)
         {
-            if (connections.ContainsKey(target.CabinetId))
-            {
-                continue;
-            }
-            await ConnectAsync(connections, target, stoppingToken);
+            connections.TryAdd(target.CabinetId, new BrokerConnection(target));
         }
 
         return true;
@@ -137,86 +150,57 @@ public class Worker(
         a.Host == b.Host && a.Port == b.Port && a.Topic == b.Topic
         && a.Username == b.Username && a.Password == b.Password;
 
-    // Переподключение к тем брокерам, у которых связь оборвалась, но конфиг
-    // не менялся — не трогаем список целиком, только то, что реально отвалилось
-    private async Task ReconnectStaleAsync(
-        Dictionary<int, (IMqttClient Client, TelemetryTarget Target)> connections, CancellationToken stoppingToken
-    )
+    private async ValueTask ConnectAndSubscribeAsync(BrokerConnection connection, CancellationToken stoppingToken)
     {
-        foreach (var (cabinetId, (client, target)) in connections.ToList())
-        {
-            if (client.IsConnected)
-            {
-                continue;
-            }
-            try
-            {
-                logger.LogInformation(
-                    "Переподключаюсь к ШУ {CabinetId} ({Host}:{Port})...", cabinetId, target.Host, target.Port
-                );
-                var connectResult = await client.ConnectAsync(BuildClientOptions(target), stoppingToken);
-                if (connectResult.ResultCode != MqttClientConnectResultCode.Success)
-                {
-                    // ConnectAsync НЕ бросает исключение на отказ брокера (CONNACK с
-                    // ошибкой) — только возвращает результат с кодом, это надо проверять
-                    // явно, иначе следующий SubscribeAsync упадёт с невнятным
-                    // "MqttClientNotConnectedException" без объяснения, ПОЧЕМУ
-                    logger.LogError(
-                        "Брокер отклонил подключение для ШУ {CabinetId} ({Host}:{Port}): {ResultCode} {Reason}",
-                        cabinetId, target.Host, target.Port, connectResult.ResultCode, connectResult.ReasonString
-                    );
-                    continue;
-                }
-                await client.SubscribeAsync(
-                    target.Topic, MqttQualityOfServiceLevel.AtLeastOnce, cancellationToken: stoppingToken
-                );
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Не удалось подключиться к ШУ {CabinetId} ({Host}:{Port})", cabinetId, target.Host, target.Port);
-            }
-        }
-    }
-
-    private async Task ConnectAsync(
-        Dictionary<int, (IMqttClient Client, TelemetryTarget Target)> connections,
-        TelemetryTarget target, CancellationToken stoppingToken
-    )
-    {
+        var target = connection.Target;
+        connection.Dispose();
         var client = new MqttClientFactory().CreateMqttClient();
-        client.ApplicationMessageReceivedAsync += HandleMessageAsync;
+        client.ApplicationMessageReceivedAsync += message => HandleMessageAsync(message, stoppingToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        timeout.CancelAfter(BrokerConnectTimeout);
 
         try
         {
-            var connectResult = await client.ConnectAsync(BuildClientOptions(target), stoppingToken);
+            var connectResult = await client.ConnectAsync(BuildClientOptions(target), timeout.Token);
             if (connectResult.ResultCode != MqttClientConnectResultCode.Success)
             {
-                // ConnectAsync НЕ бросает исключение на отказ брокера (CONNACK с
-                // ошибкой) — только возвращает результат с кодом, это надо проверять
-                // явно, иначе следующий SubscribeAsync упадёт с невнятным
-                // "MqttClientNotConnectedException" без объяснения, ПОЧЕМУ
-                logger.LogError(
+                logger.LogWarning(
                     "Брокер отклонил подключение для ШУ {CabinetId} ({Host}:{Port}): {ResultCode} {Reason}",
                     target.CabinetId, target.Host, target.Port, connectResult.ResultCode, connectResult.ReasonString
                 );
-                client.Dispose();
                 return;
             }
-            // AtLeastOnce (QoS 1) — с дефолтным QoS 0 брокер не гарантирует доставку
-            // при разрыве связи, авария могла бы молча потеряться в самый нужный момент
-            await client.SubscribeAsync(
-                target.Topic, MqttQualityOfServiceLevel.AtLeastOnce, cancellationToken: stoppingToken
+
+            var subscription = await client.SubscribeAsync(
+                target.Topic, MqttQualityOfServiceLevel.AtLeastOnce, cancellationToken: timeout.Token
             );
-            connections[target.CabinetId] = (client, target);
+            var result = subscription.Items.SingleOrDefault()?.ResultCode;
+            if (result is not (MqttClientSubscribeResultCode.GrantedQoS0 or MqttClientSubscribeResultCode.GrantedQoS1
+                               or MqttClientSubscribeResultCode.GrantedQoS2))
+            {
+                logger.LogWarning(
+                    "Брокер отклонил подписку для ШУ {CabinetId}, топик {Topic}: {ResultCode}",
+                    target.CabinetId, target.Topic, result
+                );
+                return;
+            }
+
+            connection.Client = client;
             logger.LogInformation(
                 "Подключился к ШУ {CabinetId}: {Host}:{Port}, топик {Topic}",
                 target.CabinetId, target.Host, target.Port, target.Topic
             );
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
-            logger.LogError(ex, "Не удалось подключиться к ШУ {CabinetId} ({Host}:{Port})", target.CabinetId, target.Host, target.Port);
-            client.Dispose();
+            logger.LogWarning(ex, "Не удалось подключиться к ШУ {CabinetId} ({Host}:{Port})", target.CabinetId, target.Host, target.Port);
+        }
+        finally
+        {
+            if (connection.Client != client)
+            {
+                client.Dispose();
+            }
         }
     }
 
@@ -256,7 +240,7 @@ public class Worker(
     // прошивки, не наша). Реассемблировать несколько таких сообщений в одну
     // "развёртку" не нужно — вебхук на сервере принимает любое кол-во регистров
     // за раз, поэтому каждое MQTT-сообщение пересылается сразу, как пришло.
-    private async Task HandleMessageAsync(MqttApplicationMessageReceivedEventArgs e)
+    private async Task HandleMessageAsync(MqttApplicationMessageReceivedEventArgs e, CancellationToken stoppingToken)
     {
         var topic = e.ApplicationMessage.Topic;
         try
@@ -270,21 +254,35 @@ public class Worker(
             {
                 throw new JsonException("Пустой payload");
             }
-            var entries = JsonSerializer.Deserialize<List<Dictionary<int, int>>>(raw)
+            var entries = JsonSerializer.Deserialize<List<Dictionary<string, JsonElement>>>(raw)
                 ?? throw new JsonException("Пустой payload");
 
             var registers = new Dictionary<int, int>();
             foreach (var entry in entries)
             {
-                foreach (var (address, value) in entry)
+                foreach (var (key, value) in entry)
                 {
-                    registers[address] = value;
+                    if (key == "status")
+                    {
+                        continue; // ПЛК публикует online/offline в том же топике.
+                    }
+
+                    if (!int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var address)
+                        || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var registerValue))
+                    {
+                        throw new JsonException("Ожидались числовой адрес и целое значение регистра");
+                    }
+
+                    registers[address] = registerValue;
                 }
             }
 
-            await SendToWebhookAsync(topic, registers);
+            if (registers.Count > 0)
+            {
+                await SendToWebhookAsync(topic, registers, stoppingToken);
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
             // Одно плохое сообщение не должно ронять весь цикл подписки —
             // остальные топики/контроллеры должны продолжать доставляться
@@ -292,13 +290,10 @@ public class Worker(
         }
     }
 
-    // Транзиентные сбои (сеть моргнула, api как раз передеплоился — 5xx) стоит
-    // повторить: несколько секунд простоя api не должны тихо стирать аварию.
-    // Постоянные ошибки (4xx — неизвестный топик, неверный секрет) повторами
-    // не лечатся, только откладывают появление в логах — на них не ретраим.
+    // Сетевые ошибки, 5xx и 429 повторяем в пределах трёх попыток.
     private const int MaxWebhookAttempts = 3;
 
-    private async Task SendToWebhookAsync(string topic, Dictionary<int, int> registers)
+    private async Task SendToWebhookAsync(string topic, Dictionary<int, int> registers, CancellationToken stoppingToken)
     {
         var payload = new TelemetryWebhookPayload
         {
@@ -311,6 +306,7 @@ public class Worker(
 
         for (var attempt = 1; attempt <= MaxWebhookAttempts; attempt++)
         {
+            var retryDelay = TimeSpan.FromSeconds(2 * attempt);
             try
             {
                 using var client = httpClientFactory.CreateClient(nameof(Worker));
@@ -320,24 +316,32 @@ public class Worker(
                 };
                 request.Headers.Add("X-Telemetry-Secret", _webhook.Secret);
 
-                using var response = await client.SendAsync(request);
+                using var response = await client.SendAsync(request, stoppingToken);
                 if (response.IsSuccessStatusCode)
                 {
                     return;
                 }
 
-                var body = await response.Content.ReadAsStringAsync();
+                var body = await response.Content.ReadAsStringAsync(stoppingToken);
                 logger.LogWarning(
                     "Вебхук вернул {Status} для топика {Topic} (попытка {Attempt}/{Max}): {Body}",
                     response.StatusCode, topic, attempt, MaxWebhookAttempts, body
                 );
 
-                if ((int)response.StatusCode < 500)
+                if ((int)response.StatusCode < 500 && response.StatusCode != HttpStatusCode.TooManyRequests)
                 {
-                    return; // не транзиентная ошибка (4xx) — повторять бессмысленно
+                    return;
+                }
+
+                var retryAfter = response.Headers.RetryAfter;
+                if (retryAfter is not null)
+                {
+                    var requestedDelay = retryAfter.Delta ??
+                        (retryAfter.Date - DateTimeOffset.UtcNow) ?? retryDelay;
+                    retryDelay = TimeSpan.FromSeconds(Math.Clamp(requestedDelay.TotalSeconds, 0, 30));
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogWarning(
                     ex, "Не удалось отправить вебхук для топика {Topic} (попытка {Attempt}/{Max})",
@@ -347,7 +351,7 @@ public class Worker(
 
             if (attempt < MaxWebhookAttempts)
             {
-                await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
+                await Task.Delay(retryDelay, stoppingToken);
             }
         }
 
