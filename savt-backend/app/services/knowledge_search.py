@@ -7,10 +7,14 @@ from sqlalchemy import String, and_, case, cast, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.models.cabinets import Cabinet
+from app.models.document import Document
 from app.models.embedding import E5_EMBEDDING_DIM, EMBEDDING_DIM, Embedding
 from app.models.faq_entry import FaqEntry
 from app.models.kb_article_attachment import KbArticleAttachment
 from app.models.kbarticle import KbArticle
+from app.models.project import Project
+from app.schemas.telephony import ConfirmedObjectIn
 from app.services import yandex_service
 
 
@@ -69,15 +73,66 @@ def general_knowledge_query(*columns):
     )
 
 
-async def retrieve_public_knowledge(session: AsyncSession, query: str) -> list[str]:
+async def telephony_query_vector(query: str):
+    started = perf_counter()
+    try:
+        return await knowledge_query_vector(query)
+    finally:
+        logger.info("telephony stage=embedding duration_ms=%.1f", (perf_counter() - started) * 1000)
+
+
+def telephony_document_query(scope: ConfirmedObjectIn):
+    active_project = select(Project.id).where(Project.deleted_at.is_(None))
+    active_cabinets = select(Cabinet.id).where(Cabinet.deleted_at.is_(None))
+    if scope.kind == "cabinet":
+        active_cabinets = active_cabinets.where(
+            Cabinet.id == scope.id,
+            or_(Cabinet.project_id.is_(None), Cabinet.project_id.in_(active_project)),
+        )
+        owner = Document.cabinet_id.in_(active_cabinets)
+    else:
+        project = active_project.where(Project.id == scope.id)
+        owner = or_(
+            Document.project_id.in_(project),
+            Document.cabinet_id.in_(active_cabinets.where(Cabinet.project_id.in_(project))),
+        )
+    column = Embedding.embedding_e5 if settings.effective_embedding_provider == "local" else Embedding.embedding
+    return (
+        select(Document.id, Embedding.content)
+        .select_from(Embedding)
+        .join(Document, Document.id == Embedding.source_id)
+        .where(
+            Embedding.source_type == "document",
+            Embedding.index_model == settings.knowledge_index,
+            column.is_not(None),
+            Embedding.meta["file_url"].astext == Document.file_url,
+            Embedding.meta["extraction_failed"].as_boolean().is_(False),
+            Document.allow_telephony_answers.is_(True),
+            Document.is_internal.is_(False),
+            Document.requires_approval.is_(False),
+            owner,
+        )
+    )
+
+
+async def retrieve_telephony_documents(session: AsyncSession, candidates, query: str, vector) -> list[tuple[int, str]]:
+    started = perf_counter()
+    try:
+        patterns = [_exact_identifier(term) for term in technical_terms(query)]
+        stmt = candidates.where(
+            *(Embedding.content.op("~*")(pattern) for pattern in patterns),
+        ).order_by(knowledge_distance(vector), Embedding.id).limit(5)
+        return (await session.execute(stmt)).tuples().all()
+    finally:
+        logger.info("telephony stage=document_search duration_ms=%.1f", (perf_counter() - started) * 1000)
+
+
+async def retrieve_public_knowledge(session: AsyncSession, query: str, *, vector=None) -> list[str]:
     terms = technical_terms(query)
     if len(terms) > 8:
         return []
-    started = perf_counter()
-    try:
-        vector = await knowledge_query_vector(query)
-    finally:
-        logger.info("telephony stage=embedding duration_ms=%.1f", (perf_counter() - started) * 1000)
+    if vector is None:
+        vector = await telephony_query_vector(query)
     distance = knowledge_distance(vector)
     part = Embedding.meta["kb_part"].astext
     published_article = and_(Embedding.source_id == KbArticle.id, KbArticle.is_published.is_(True))

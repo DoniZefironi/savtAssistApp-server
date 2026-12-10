@@ -39,6 +39,9 @@ class Document(Base):
     is_internal: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", index=True
     )
+    allow_telephony_answers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     # Фактическое имя файла в папке проекта на NAS — заполняется, когда документ
     # подхвачен обратной синхронизацией (файл положили в папку напрямую).
     # Без него сверка была бы неустойчивой: имя зеркала вычисляется как

@@ -559,7 +559,8 @@ async def index_document(session: AsyncSession, doc: Document) -> None:
         text = doc.title or ""
     await _upsert_chunks(
         session, "document", doc.id, _chunks(text),
-        {"title": doc.title, "cabinet_id": doc.cabinet_id, "extraction_failed": extraction_failed},
+        {"title": doc.title, "cabinet_id": doc.cabinet_id, "file_url": doc.file_url,
+         "extraction_failed": extraction_failed},
     )
 
 

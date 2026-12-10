@@ -17,6 +17,7 @@ class DocumentOut(BaseModel):
     mime_type: str
     requires_approval: bool
     is_internal: bool = False
+    allow_telephony_answers: bool = False
     version: int
     tags: list[TagOut] = []
     created_at: datetime
@@ -63,6 +64,7 @@ class PhotoUpdateIn(BaseModel):
 class DocumentUpdateIn(BaseModel):
     requires_approval: bool | None = None
     is_internal: bool | None = None
+    allow_telephony_answers: bool | None = None
 
 
 class DocumentRequestCreateIn(BaseModel):

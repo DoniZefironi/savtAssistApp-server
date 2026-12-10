@@ -1,4 +1,5 @@
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -92,6 +93,121 @@ async def _index_public_file(db_session, monkeypatch):
     await bot_indexer.index_kb_article(db_session, article)
     extract.assert_awaited_once_with(attachment.file_url)
     return article, attachment
+
+
+@pytest.mark.parametrize(("kind", "question", "expected"), [
+    ("project", "Расскажи про безопасность", "Перед обслуживанием отключите питание шкафа."),
+    ("cabinet", "Расскажи про автоматический режим АСУ",
+     "В автоматическом режиме АСУ управляет насосами по сигналам датчиков уровня."),
+])
+async def test_confirmed_telephony_object_documents(
+    kind, question, expected, api, db_session, ai, make_project, make_cabinet, make_document,
+    monkeypatch, caplog,
+):
+    project = await make_project()
+    if kind == "cabinet":
+        monkeypatch.setattr(settings, "embedding_provider", "local")
+        monkeypatch.setattr(yandex_service, "embed_document", AsyncMock(return_value=E5_VECTOR))
+        ai.embed.return_value = E5_VECTOR
+    cabinet = await make_cabinet(project_id=project.id)
+    other_project = await make_project()
+    other_cabinet = await make_cabinet(project_id=other_project.id)
+    cabinet_doc = await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True)
+    project_doc = await make_document(project_id=project.id, allow_telephony_answers=True)
+    cabinet_text = expected if kind == "cabinet" else "Дополнительный материал связанного ШУ."
+    project_text = expected if kind == "project" else "Материал проекта вне области отдельного ШУ."
+    other_docs = [
+        await make_document(cabinet_id=other_cabinet.id, allow_telephony_answers=True),
+        await make_document(cabinet_id=cabinet.id),
+        await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True, requires_approval=True),
+        await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True),
+        await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True),
+    ]
+    for doc, content in [
+        (cabinet_doc, cabinet_text), (project_doc, project_text),
+        *((doc, f"Исключённый материал {doc.id}.") for doc in other_docs),
+    ]:
+        monkeypatch.setattr(bot_indexer, "_extract_text", AsyncMock(return_value=content))
+        await bot_indexer.index_document(db_session, doc)
+    other_docs[-2].is_internal = True
+    other_docs[-1].file_url = "/static/documents/replaced.pdf"
+    await db_session.flush()
+
+    ai.complete.return_value = _model_answer(expected, expected)
+    object_id = project.id if kind == "project" else cabinet.id
+    with caplog.at_level(logging.INFO, logger="app.services.telephony_service"):
+        response = await api.post(PATH, headers=HEADERS, json={
+            "question": question, "confirmed_object": {"kind": kind, "id": object_id},
+        })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "answered", "answer": expected}
+    messages = ai.complete.await_args.args[1]
+    materials = json.loads(messages[0]["text"])["materials"]
+    expected_texts = [cabinet_text, project_text] if kind == "project" else [cabinet_text]
+    assert [item.partition("\n")[2] for item in materials] == expected_texts
+    source_id = project_doc.id if kind == "project" else cabinet_doc.id
+    assert f"source=document document_id={source_id}" in caplog.text
+    assert expected not in caplog.text
+    assert question not in caplog.text
+    ai.embed.assert_awaited_once()
+
+
+async def test_number_alone_cannot_scope_telephony_documents(
+    api, db_session, ai, make_project, make_document, monkeypatch,
+):
+    project = await make_project(production_number="26_001")
+    doc = await make_document(project_id=project.id, allow_telephony_answers=True)
+    monkeypatch.setattr(bot_indexer, "_extract_text", AsyncMock(return_value=ANSWER))
+    await bot_indexer.index_document(db_session, doc)
+
+    response = await api.post(PATH, headers=HEADERS, json={
+        "question": "Что написано в документах проекта 26_001?", "number": "26_001",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "needs_operator", "answer": None}
+    ai.complete.assert_not_awaited()
+
+
+async def test_telephony_uses_exact_faq_when_scoped_documents_cannot_answer(
+    api, db_session, ai, make_project, make_document, monkeypatch,
+):
+    project = await make_project()
+    doc = await make_document(project_id=project.id, allow_telephony_answers=True)
+    monkeypatch.setattr(bot_indexer, "_extract_text", AsyncMock(return_value="Устройство состоит из двух секций."))
+    await bot_indexer.index_document(db_session, doc)
+    await _faq(db_session, answer="Инструкция находится в карточке шкафа.")
+    ai.complete.return_value = "[[НУЖЕН_ОПЕРАТОР]]"
+
+    response = await api.post(PATH, headers=HEADERS, json={
+        "question": QUESTION, "confirmed_object": {"kind": "project", "id": project.id},
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "answered", "answer": "Инструкция находится в карточке шкафа."}
+    ai.complete.assert_awaited_once()
+
+
+async def test_telephony_uses_public_kb_when_scoped_documents_cannot_answer(
+    api, db_session, ai, make_project, make_document, monkeypatch, caplog,
+):
+    project = await make_project()
+    doc = await make_document(project_id=project.id, allow_telephony_answers=True)
+    monkeypatch.setattr(bot_indexer, "_extract_text", AsyncMock(return_value="Устройство состоит из двух секций."))
+    await bot_indexer.index_document(db_session, doc)
+    await bot_indexer.index_kb_article(db_session, await _kb(db_session, content=ANSWER))
+
+    with caplog.at_level(logging.INFO, logger="app.services.telephony_service"):
+        response = await api.post(PATH, headers=HEADERS, json={
+            "question": FAQ_VARIANT, "confirmed_object": {"kind": "project", "id": project.id},
+        })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "answered", "answer": ANSWER}
+    assert "source=kb_article" in caplog.text
+    assert ANSWER not in caplog.text
+    ai.embed.assert_awaited_once()
 
 
 async def test_exact_faq_for_telephony_does_not_require_embeddings(api, db_session, ai):

@@ -181,6 +181,7 @@ async def test_document_administration_over_http(api, staff, make_project):
     created = await api.post("/admin/documents", headers=staff.a, files={"file": pdf},
                              data={"project_id": str(project.id), "requires_approval": "true"})
     assert created.status_code == 201 and created.json()["requires_approval"] is True
+    assert created.json()["allow_telephony_answers"] is False
     doc_id = created.json()["id"]
     bad = await api.post("/admin/documents", headers=staff.a, files={"file": pdf}, data={})
     assert bad.status_code == 422                                    # не указано, к чему документ
@@ -190,6 +191,10 @@ async def test_document_administration_over_http(api, staff, make_project):
     listed = (await api.get(f"/admin/documents?project_id={project.id}", headers=staff.a)).json()
     assert [d["id"] for d in listed["items"]] == [doc_id]
     assert (await api.patch(f"/admin/documents/{doc_id}", headers=staff.a, json={"requires_approval": False})).json()["requires_approval"] is False
+    opt_in = {"allow_telephony_answers": True}
+    assert (await api.patch(f"/admin/documents/{doc_id}", headers=staff.o, json=opt_in)).status_code == 403
+    updated = await api.patch(f"/admin/documents/{doc_id}", headers=staff.a, json=opt_in)
+    assert updated.status_code == 200 and updated.json()["allow_telephony_answers"] is True
     assert (await api.put(f"/admin/documents/{doc_id}/tags", headers=staff.a, json={"tag_ids": []})).status_code == 204
     assert (await api.delete(f"/admin/documents/{doc_id}", headers=staff.a)).status_code == 204
     assert (await api.delete(f"/admin/documents/{doc_id}", headers=staff.a)).status_code == 404

@@ -25,10 +25,16 @@ class ResolveObjectOut(BaseModel):
     match: ObjectMatchOut | None = None
 
 
+class ConfirmedObjectIn(BaseModel):
+    kind: ObjectKind
+    id: int = Field(strict=True, gt=0, le=2_147_483_647)
+
+
 class AnswerQuestionIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     question: str = Field(min_length=1, max_length=2000, strict=True)
+    confirmed_object: ConfirmedObjectIn | None = None
 
 
 class AnswerQuestionOut(BaseModel):

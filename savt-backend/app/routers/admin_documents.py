@@ -30,6 +30,7 @@ async def create_document(
     requires_approval: bool = Form(False),
     # служебный документ (счёт, договор) — пользователям не показывается вовсе
     is_internal: bool = Form(False),
+    allow_telephony_answers: bool = Form(False),
     actor: User = Depends(require_role(RoleName.ADMIN)),
     actor_role: str = Depends(get_role_from_token),
     session: AsyncSession = Depends(get_session),
@@ -49,6 +50,7 @@ async def create_document(
         title=title.strip() or None if title else None,
         requires_approval=requires_approval,
         is_internal=is_internal,
+        allow_telephony_answers=allow_telephony_answers,
         actor_id=actor.id,
         actor_role=actor_role,
     )

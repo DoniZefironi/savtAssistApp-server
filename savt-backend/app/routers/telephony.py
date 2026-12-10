@@ -18,6 +18,7 @@ _ANSWER_STAGES = {
     "embed_query": "embedding",
     "knowledge_query_vector": "embedding",
     "retrieve_public_knowledge": "index_search",
+    "retrieve_telephony_documents": "document_search",
     "_generate_grounded_answer": "generation",
 }
 _PROVIDER_STATUS = re.compile(
@@ -47,7 +48,7 @@ async def answer_telephony_question(
 ) -> AnswerQuestionOut:
     try:
         async with asyncio.timeout(_ANSWER_TIMEOUT_SECONDS):
-            return await answer_question(session, payload.question)
+            return await answer_question(session, payload.question, payload.confirmed_object)
     except Exception as exc:
         cause = exc.__cause__ if isinstance(exc, TimeoutError) else None
         trace = (cause or exc).__traceback__

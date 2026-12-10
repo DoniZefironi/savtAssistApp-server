@@ -57,6 +57,8 @@ class AdminDocumentService:
         is_internal: bool = False,
         actor_id: int = 0,
         actor_role: str = "admin",
+        *,
+        allow_telephony_answers: bool = False,
     ) -> DocumentOut:
         info = await save_attachment_with_meta(file)
         doc = await self.doc_repo.create(
@@ -69,6 +71,7 @@ class AdminDocumentService:
             mime_type=info.mime_type,
             requires_approval=requires_approval,
             is_internal=is_internal,
+            allow_telephony_answers=allow_telephony_answers,
         )
         await self.session.flush()
         self.audit.log("document.create", "document", doc.id, actor_id, actor_role,
@@ -88,14 +91,14 @@ class AdminDocumentService:
         doc = await self.doc_repo.get_by_id(doc_id)
         if doc is None:
             raise NotFoundError("Документ не найден")
-        changed = data.model_dump(exclude_unset=True)
+        changed = data.model_dump(exclude_unset=True, exclude_none=True)
         for field, value in changed.items():
             setattr(doc, field, value)
         if changed:
             self.audit.log("document.update", "document", doc_id, actor_id, actor_role, {"fields": list(changed.keys())})
             await self.session.commit()
             await self.session.refresh(doc)
-            if "is_internal" in changed:
+            if "is_internal" in changed or changed.get("allow_telephony_answers") is True:
                 # Открыли — переиндексировать, чтобы стал находиться поиском бота.
                 # Закрыли — переиндексировать тоже: index_document для is_internal
                 # сам чистит уже существующие эмбеддинги (см. bot_indexer.py).
