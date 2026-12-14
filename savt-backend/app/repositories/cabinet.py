@@ -18,6 +18,7 @@ from app.models.user import User
 from app.models.user_cabinet import UserCabinet
 from app.models.user_project import UserProject
 from app.repositories.base import BaseRepository
+from app.repositories.user import UserRepository
 
 
 # Условия "у ШУ есть теги/документы/фото/пользователи/сервисные заявки/статус гарантии",
@@ -346,6 +347,7 @@ class UserCabinetRepository:
         return result.scalar_one_or_none()
 
     async def link_missing(self, user_id: int, cabinet_ids: list[int]) -> list[int]:
+        await UserRepository(self.session).lock_memberships(user_id)
         has_project_access = exists(
             select(UserProject.id).where(
                 UserProject.user_id == user_id, UserProject.project_id == Cabinet.project_id,

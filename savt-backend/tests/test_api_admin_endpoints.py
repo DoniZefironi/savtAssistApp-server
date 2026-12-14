@@ -8,9 +8,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from app.core.limiter import limiter
 from app.core.security import create_access_token
+from app.models.audit_log import AuditLog
 from app.routers import admin_bot, admin_documents, admin_faq, admin_kb
 from app.services import chat_service, document_service, project_folder_service, push_service
 from app.services.chat_service import ChatService
@@ -55,6 +57,40 @@ async def staff(make_user):
 
 
 # --- пользователи ---
+
+async def test_admin_can_link_project_or_single_cabinet(api, staff, make_user, make_project, make_cabinet, db_session):
+    user = await make_user()
+    user_headers = _auth(user, "user")
+    project = await make_project()
+    first = await make_cabinet(project_id=project.id)
+    second = await make_cabinet(project_id=project.id)
+    deleted = await make_cabinet(deleted_at=datetime.now(timezone.utc))
+    project_path = f"/admin/projects/{project.id}/users/{user.id}"
+    cabinet_path = f"/admin/cabinets/{first.id}/users/{user.id}"
+    for path in (project_path, cabinet_path):
+        assert (await api.post(path, headers=staff.o)).status_code == 403
+        assert (await api.post(path, headers=user_headers)).status_code == 403
+    assert (await api.post(f"/admin/cabinets/{deleted.id}/users/{user.id}", headers=staff.a)).status_code == 404
+    assert (await api.post(f"/admin/projects/{project.id}/users/{staff.operator.id}", headers=staff.a)).status_code == 404
+
+    assert (await api.post(cabinet_path, headers=staff.a)).status_code == 204
+    assert (await api.post(cabinet_path, headers=staff.a)).status_code == 409
+    assert (await api.get("/projects", headers=user_headers)).json() == []
+    assert (await api.get(f"/cabinets/{first.id}", headers=user_headers)).status_code == 200
+    assert (await api.get(f"/cabinets/{second.id}", headers=user_headers)).status_code == 404
+
+    assert (await api.post(project_path, headers=staff.a)).status_code == 204
+    assert (await api.post(project_path, headers=staff.a)).status_code == 409
+    assert (await api.post(cabinet_path, headers=staff.a)).status_code == 409
+    detail = (await api.get(f"/admin/users/{user.id}", headers=staff.a)).json()
+    assert detail["cabinets"] == []
+    assert [item["project_id"] for item in detail["projects"]] == [project.id]
+    assert (await api.get(f"/cabinets/{second.id}", headers=user_headers)).status_code == 200
+    actions = (await db_session.scalars(
+        select(AuditLog.action).where(AuditLog.actor_id == staff.admin.id).order_by(AuditLog.id)
+    )).all()
+    assert actions == ["user_cabinet.add", "user_project.add"]
+
 
 async def test_creating_and_managing_staff_over_http(api, staff):
     created = await api.post("/admin/users/operators", headers=staff.a,

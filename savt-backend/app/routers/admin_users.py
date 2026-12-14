@@ -238,6 +238,17 @@ async def unban_user(
 ):
     await AdminUserService(session).unban_user(user_id, actor.id, actor_role)
 
+@router.post("/admin/cabinets/{cabinet_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def add_user_to_cabinet(
+    cabinet_id: int,
+    user_id: int,
+    actor: User = Depends(require_role(RoleName.ADMIN)),
+    actor_role: str = Depends(get_role_from_token),
+    session: AsyncSession = Depends(get_session),
+):
+    await AdminUserService(session).add_user_to_cabinet(cabinet_id, user_id, actor.id, actor_role)
+
+
 # Отвязать ШУ, добавленный пользователем отдельно от проекта. Если доступ у
 # него идёт через проект — 409, убрать можно только из проекта целиком, см.
 # DELETE /admin/projects/{id}/users/{uid}.

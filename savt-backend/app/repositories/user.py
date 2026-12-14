@@ -13,6 +13,10 @@ class UserRepository(BaseRepository[User]):
     def __init__(self, session: AsyncSession):
         super().__init__(User, session)
 
+    async def lock_memberships(self, user_id: int) -> None:
+        # Serialize project linking and direct cabinet linking for this user.
+        await self.session.execute(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
+
     # поиск телефона
     async def find_by_phone(self, phone: str) -> User | None:
         result = await self.session.execute(

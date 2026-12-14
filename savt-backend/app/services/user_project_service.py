@@ -1,10 +1,13 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
+from app.models.project import Project
 from app.repositories.cabinet import CabinetRepository, UserCabinetRepository
 from app.repositories.chat import ChatRepository
 from app.repositories.project import ProjectRepository, UserProjectRepository
+from app.repositories.user import UserRepository
 from app.schemas.project import ProjectCabinetItem, UserProjectDetailOut, UserProjectListItemOut
+from app.services.audit_service import AuditLogger
 from app.utils.warranty import warranty_status as _warranty_status
 
 
@@ -71,11 +74,26 @@ class UserProjectService:
         if project is None:
             raise NotFoundError("Проект с таким кодом не найден")
 
+        return await self.link_project(user_id, project)
+
+    async def link_project(
+        self, user_id: int, project: Project, *, actor_id: int | None = None, actor_role: str | None = None,
+    ) -> dict:
+        await UserRepository(self.session).lock_memberships(user_id)
         existing = await self.user_project_repo.find(user_id, project.id)
         if existing is not None:
-            raise AlreadyExistsError("Этот проект уже привязан к вашему аккаунту")
+            message = (
+                "Этот проект уже привязан к вашему аккаунту" if actor_id is None
+                else "Пользователь уже состоит в этом проекте"
+            )
+            raise AlreadyExistsError(message)
 
-        await self.user_project_repo.create(user_id=user_id, project_id=project.id)
+        membership = await self.user_project_repo.create(user_id=user_id, project_id=project.id)
+        if actor_id is not None:
+            AuditLogger(self.session).log(
+                "user_project.add", "user_project", membership.id, actor_id, actor_role,
+                {"user_id": user_id, "project_id": project.id},
+            )
 
         # Слияние: ШУ этого проекта, которыми пользователь уже владел напрямую
         # (UserCabinet, добавлены отдельно по своему QR) — прямая привязка

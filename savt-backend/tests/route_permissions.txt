@@ -31,6 +31,7 @@ GET    /admin/cabinets/{cabinet_id}/telemetry  operator
 GET    /admin/cabinets/{cabinet_id}/telemetry/history  operator
 GET    /admin/cabinets/{cabinet_id}/users  operator
 DELETE /admin/cabinets/{cabinet_id}/users/{user_id}  admin
+POST   /admin/cabinets/{cabinet_id}/users/{user_id}  admin
 GET    /admin/dashboard  operator
 GET    /admin/document-requests  operator
 POST   /admin/document-requests/{request_id}/approve  operator
@@ -90,6 +91,7 @@ GET    /admin/projects/{project_id}/qr  operator
 POST   /admin/projects/{project_id}/sync-folder  operator
 GET    /admin/projects/{project_id}/users  operator
 DELETE /admin/projects/{project_id}/users/{user_id}  admin
+POST   /admin/projects/{project_id}/users/{user_id}  admin
 GET    /admin/reclamations  operator
 GET    /admin/reclamations/bitrix-detached  admin
 GET    /admin/reclamations/bitrix-outbox  admin

@@ -18,6 +18,7 @@ from app.schemas.project import (
     SyncFolderResultOut,
 )
 from app.services import project_code_service
+from app.services.admin_user_service import AdminUserService
 from app.services.project_service import ProjectService
 
 router = APIRouter(prefix="/admin/projects", tags=["admin: projects"])
@@ -166,6 +167,17 @@ async def list_project_users(
     session: AsyncSession = Depends(get_session),
 ):
     return await ProjectService(session).list_project_users(project_id)
+
+@router.post("/{project_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def add_user_to_project(
+    project_id: int,
+    user_id: int,
+    actor: User = Depends(require_role(RoleName.ADMIN)),
+    actor_role: str = Depends(get_role_from_token),
+    session: AsyncSession = Depends(get_session),
+):
+    await AdminUserService(session).add_user_to_project(project_id, user_id, actor.id, actor_role)
+
 
 # Убрать пользователя из проекта — теряет доступ разом ко всем его шкафам
 @router.delete("/{project_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

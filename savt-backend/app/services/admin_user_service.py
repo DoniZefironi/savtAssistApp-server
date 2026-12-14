@@ -5,6 +5,7 @@ from app.core.exceptions import AlreadyExistsError, NotFoundError, PermissionDen
 from app.models.audit_log import AuditLog
 from app.models.role import Role
 from app.repositories.cabinet import CabinetRepository, CabinetUserSettingsRepository, UserCabinetRepository
+from app.repositories.project import ProjectRepository
 from app.repositories.user import UserRepository
 from app.schemas.admin_users import (
     AdminUserDetailOut,
@@ -16,6 +17,7 @@ from app.schemas.admin_users import (
     UserDirectCabinetOut,
 )
 from app.schemas.pagination import PageOut, make_page
+from app.services.user_project_service import UserProjectService
 
 
 class AdminUserService:
@@ -76,7 +78,6 @@ class AdminUserService:
         if role.name not in allowed_roles:
             raise NotFoundError("Пользователь не найден")
 
-        from app.services.user_project_service import UserProjectService
         projects = await UserProjectService(self.session).list_projects(user_id)
         direct_cabinets = [
             UserDirectCabinetOut(
@@ -354,6 +355,34 @@ class AdminUserService:
         user.is_active = True
         await self._log(actor_id, actor_role, "user.unban", "user", user_id, {})
         await self.session.commit()
+
+    async def add_user_to_project(self, project_id: int, user_id: int, actor_id: int, actor_role: str) -> None:
+        await self._ensure_client(user_id)
+        project = await ProjectRepository(self.session).get_by_id(project_id)
+        if project is None or project.deleted_at is not None:
+            raise NotFoundError("Проект не найден")
+        await UserProjectService(self.session).link_project(
+            user_id, project, actor_id=actor_id, actor_role=actor_role,
+        )
+
+    async def add_user_to_cabinet(self, cabinet_id: int, user_id: int, actor_id: int, actor_role: str) -> None:
+        await self._ensure_client(user_id)
+        cabinet = await self.cabinet_repo.get_by_id(cabinet_id)
+        if cabinet is None or cabinet.deleted_at is not None:
+            raise NotFoundError("ШУ не найден")
+        if not await self.user_cabinet_repo.link_missing(user_id, [cabinet_id]):
+            raise AlreadyExistsError("У пользователя уже есть доступ к этому ШУ")
+        membership = await self.user_cabinet_repo.find(user_id, cabinet_id)
+        await self._log(
+            actor_id, actor_role, "user_cabinet.add", "user_cabinet", membership.id,
+            {"user_id": user_id, "cabinet_id": cabinet_id},
+        )
+        await self.session.commit()
+
+    async def _ensure_client(self, user_id: int) -> None:
+        row = await self.user_repo.get_with_role(user_id)
+        if row is None or row[1].name != "user":
+            raise NotFoundError("Пользователь не найден")
 
     # Все пользователи с доступом к шкафу — на деле участники проекта, которому
     # он принадлежит (доступ выводится из проекта). Убрать конкретного
