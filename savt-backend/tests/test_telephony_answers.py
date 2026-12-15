@@ -576,3 +576,26 @@ async def test_non_voice_model_output_is_not_confirmed(api, db_session, ai):
 
     assert response.status_code == 200
     assert response.json() == {"status": "needs_operator", "answer": None}
+
+
+async def test_confirmed_project_number_in_question_does_not_block_project_documents(
+    api, db_session, ai, make_project, make_document, monkeypatch,
+):
+    project = await make_project(production_number="26_001")
+    child = await make_project(production_number="26_001_1", parent_project_id=project.id)
+    doc = await make_document(project_id=child.id, allow_telephony_answers=True)
+    chunk = "Автоматический режим | АСУ управляет насосами (см. п. 3.2 и рис. 1) при коде E36."
+    monkeypatch.setattr(bot_indexer, "_extract_text", AsyncMock(return_value=chunk))
+    await bot_indexer.index_document(db_session, doc)
+
+    answer = "В автоматическом режиме АСУ управляет насосами, см. п. 3.2 и рис. 1. Код E36 указывает на срабатывание."
+    evidence = "Автоматический режим АСУ управляет насосами (см. п. 3.2 и рис. 1) при коде E36."
+    ai.complete.return_value = _model_answer(answer, evidence)
+
+    response = await api.post(PATH, headers=HEADERS, json={
+        "question": "По объекту 26.001 что происходит при ошибке Е36?",
+        "confirmed_object": {"kind": "project", "id": project.id},
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "answered", "answer": answer}
