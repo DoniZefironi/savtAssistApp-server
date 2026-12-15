@@ -2,7 +2,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 
-_DRIVE_FOLDER_PATH = re.compile(r"/drive/folders/([A-Za-z0-9_-]+)/?")
+_DRIVE_FOLDER_PATH = re.compile(r"/drive/(?:u/[0-9]+/)?folders/([A-Za-z0-9_-]+)/?")
 
 
 def clean_code(raw: str) -> str:

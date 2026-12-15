@@ -147,3 +147,15 @@ async def test_lookup_failure_is_an_api_error(api, sip_headers, db_session, monk
     monkeypatch.setattr(db_session, "execute", AsyncMock(side_effect=SQLAlchemyError("lookup failed")))
     response = await api.post(PATH, headers=sip_headers, json={"number": "25_125"})
     assert response.status_code == 500
+
+
+async def test_resolve_object_matches_dotted_or_dashed_numbers(api, sip_headers, make_project):
+    project = await make_project(production_number="26.001", bitrix_deal_id="4589")
+
+    response = await api.post(PATH, headers=sip_headers, json={"number": "26_001"})
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "found", "match": {
+        "kind": "project", "cabinet_id": None, "cabinet_number": None,
+        "project_id": project.id, "project_number": "26.001", "bitrix_deal_id": "4589",
+    }}

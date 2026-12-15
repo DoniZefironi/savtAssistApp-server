@@ -57,13 +57,14 @@ async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_us
     user_token = create_access_token(user_id=old_qr_user.id, role="user")
     user_headers = {"Authorization": f"Bearer {user_token}"}
     folder = "https://drive.google.com/drive/folders/SavtFolderId_123-45"
+    account_folder = folder.replace("/drive/folders/", "/drive/u/0/folders/")
     admin_path = f"/admin/cabinets/{cabinet.id}"
 
     unregistered = await api.post("/cabinets/add-by-qr", json={"qr_data": folder}, headers=user_headers)
     assert unregistered.status_code == 404
     forbidden = await api.patch(admin_path, json={"legacy_qr_url": folder}, headers=user_headers)
     assert forbidden.status_code == 403
-    saved = await api.patch(admin_path, json={"legacy_qr_url": f"{folder}?usp=sharing"}, headers=admin_headers)
+    saved = await api.patch(admin_path, json={"legacy_qr_url": f"{account_folder}?usp=sharing"}, headers=admin_headers)
     assert saved.status_code == 200
     assert saved.json()["legacy_qr_url"] == folder
     reopened = await api.get(admin_path, headers=admin_headers)
@@ -72,10 +73,13 @@ async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_us
     assert saved_again.status_code == 200
     assert saved_again.json()["legacy_qr_url"] == folder
 
-    wrong_host = folder.replace("drive.google.com", "drive.google.com.example.com")
+    wrong_host = account_folder.replace("drive.google.com", "drive.google.com.example.com")
     invalid = await api.post("/cabinets/add-by-qr", json={"qr_data": wrong_host}, headers=user_headers)
     assert invalid.status_code == 404
-    linked = await api.post("/cabinets/add-by-qr", json={"qr_data": f"{folder}/?usp=drive_link"}, headers=user_headers)
+    scan_folder = account_folder.replace("/u/0/", "/u/12/")
+    linked = await api.post(
+        "/cabinets/add-by-qr", json={"qr_data": f"{scan_folder}/?usp=drive_link"}, headers=user_headers,
+    )
     assert linked.status_code == 200
     assert linked.json()["status"] == "linked"
     already_linked = await api.post(
