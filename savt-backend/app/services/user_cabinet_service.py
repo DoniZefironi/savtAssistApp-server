@@ -10,7 +10,9 @@ from app.repositories.cabinet import (
     CabinetRepository, CabinetRequestRepository, CabinetUserSettingsRepository, UserCabinetRepository,
 )
 from app.repositories.project import ProjectRepository, UserProjectRepository
-from app.schemas.cabinet import UserCabinetDetailOut, UserCabinetListItemOut, UserCabinetPatchIn
+from app.schemas.cabinet import (
+    UserCabinetDetailOut, UserCabinetListItemOut, UserCabinetLocationIn, UserCabinetPatchIn,
+)
 from app.services.audit_service import AuditLogger
 
 
@@ -103,6 +105,24 @@ class UserCabinetService:
         if not await self.cabinet_repo.user_has_access(user_id, cabinet_id):
             raise NotFoundError("ШУ не найден")
         await self.settings_repo.upsert(user_id, cabinet_id, data.model_dump(exclude_unset=True))
+        await self.session.commit()
+        return await self.get_cabinet(user_id, cabinet_id)
+
+    async def add_location(
+        self, user_id: int, cabinet_id: int, data: UserCabinetLocationIn, actor_role: str,
+    ) -> UserCabinetDetailOut:
+        cabinet = await self.cabinet_repo.get_accessible_for_user(user_id, cabinet_id, for_update=True)
+        if cabinet is None:
+            raise NotFoundError("ШУ не найден")
+        if cabinet.latitude is None or cabinet.longitude is None:
+            cabinet.latitude = data.latitude
+            cabinet.longitude = data.longitude
+            AuditLogger(self.session).log(
+                "cabinet.location.add", "cabinet", cabinet_id, user_id, actor_role,
+            )
+        elif (cabinet.latitude, cabinet.longitude) != (data.latitude, data.longitude):
+            raise AlreadyExistsError("Местоположение ШУ уже указано")
+
         await self.session.commit()
         return await self.get_cabinet(user_id, cabinet_id)
 

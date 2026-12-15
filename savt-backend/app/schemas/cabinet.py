@@ -154,6 +154,11 @@ class UserCabinetPatchIn(BaseModel):
     custom_comment: str | None = Field(None, max_length=2000)
 
 
+class UserCabinetLocationIn(BaseModel):
+    latitude: float = Field(ge=-90, le=90, strict=True, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, strict=True, allow_inf_nan=False)
+
+
 class AddByPhotoIn(BaseModel):
     # Проект, в котором заявителю не хватает этого ШУ — заявитель должен уже
     # состоять в нём (см. CabinetRequestService.create_addition). Это не "добавь

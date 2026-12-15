@@ -151,6 +151,7 @@ GET    /cabinets/{cabinet_id}  authenticated
 PATCH  /cabinets/{cabinet_id}  authenticated
 GET    /cabinets/{cabinet_id}/chat  authenticated
 GET    /cabinets/{cabinet_id}/documents  authenticated
+PUT    /cabinets/{cabinet_id}/location  authenticated
 GET    /cabinets/{cabinet_id}/photos  operator
 DELETE /cabinets/{cabinet_id}/pin  authenticated
 POST   /cabinets/{cabinet_id}/pin  authenticated

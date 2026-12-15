@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, get_session
+from app.core.dependencies import get_current_user, get_role_from_token, get_session
 from app.models.user import User
 from app.schemas.cabinet import (
     AddByPhotoIn,
@@ -10,6 +10,7 @@ from app.schemas.cabinet import (
     AddCabinetByQrOut,
     UserCabinetDetailOut,
     UserCabinetListItemOut,
+    UserCabinetLocationIn,
     UserCabinetPatchIn,
 )
 from app.schemas.telemetry import TelemetryCurrentStateOut
@@ -48,6 +49,18 @@ async def update_cabinet(
 ):
     service = UserCabinetService(session)
     return await service.update_cabinet(current_user.id, cabinet_id, payload)
+
+
+@router.put("/{cabinet_id}/location", response_model=UserCabinetDetailOut)
+async def add_cabinet_location(
+    cabinet_id: int,
+    payload: UserCabinetLocationIn,
+    current_user: User = Depends(get_current_user),
+    actor_role: str = Depends(get_role_from_token),
+    session: AsyncSession = Depends(get_session),
+):
+    return await UserCabinetService(session).add_location(current_user.id, cabinet_id, payload, actor_role)
+
 
 # Отвязки одного ШУ нет — доступ выводится из проекта целиком, см.
 # DELETE /projects/{project_id} (выйти из проекта — теряет доступ разом ко

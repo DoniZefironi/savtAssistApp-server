@@ -266,8 +266,10 @@ class CabinetRepository(BaseRepository[Cabinet]):
         )
         return list(result.scalars().all())
 
-    async def get_accessible_for_user(self, user_id: int, cabinet_id: int) -> Cabinet | None:
-        result = await self.session.execute(
+    async def get_accessible_for_user(
+        self, user_id: int, cabinet_id: int, *, for_update: bool = False,
+    ) -> Cabinet | None:
+        statement = (
             select(Cabinet)
             .outerjoin(
                 UserProject,
@@ -283,7 +285,9 @@ class CabinetRepository(BaseRepository[Cabinet]):
                 Cabinet.deleted_at.is_(None),
             )
         )
-        return result.scalar_one_or_none()
+        if for_update:
+            statement = statement.with_for_update(of=Cabinet).execution_options(populate_existing=True)
+        return (await self.session.execute(statement)).scalar_one_or_none()
 
     async def user_has_access(self, user_id: int, cabinet_id: int) -> bool:
         return await self.get_accessible_for_user(user_id, cabinet_id) is not None
