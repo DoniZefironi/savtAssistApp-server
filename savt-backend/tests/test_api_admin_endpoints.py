@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.core.limiter import limiter
 from app.core.security import create_access_token
 from app.models.audit_log import AuditLog
-from app.routers import admin_bot, admin_documents, admin_faq, admin_kb
+from app import index_worker
 from app.services import chat_service, document_service, project_folder_service, push_service
 from app.services.chat_service import ChatService
 from app.services.upload_service import FileInfo
@@ -26,10 +26,7 @@ def _auth(user, role):
 @pytest.fixture(autouse=True)
 def quiet_background(monkeypatch):
     monkeypatch.setattr(limiter, "enabled", False)
-    for module in (admin_bot, admin_faq, admin_kb, chat_service):
-        if hasattr(module, "spawn"):
-            monkeypatch.setattr(module, "spawn", lambda coro, **kw: coro.close())
-    monkeypatch.setattr(admin_documents, "schedule_reindex_document", lambda doc_id: None)
+    monkeypatch.setattr(chat_service, "spawn", lambda coro, **kw: coro.close())
     monkeypatch.setattr(project_folder_service, "schedule_document_mirror", lambda doc_id: None)
     monkeypatch.setattr(project_folder_service, "schedule_document_removal", lambda **kw: None)
     monkeypatch.setattr(project_folder_service, "schedule_photo_removal", lambda **kw: None)
@@ -432,8 +429,6 @@ async def test_bot_maintenance_over_http(api, staff):
 async def test_bot_reindex_status_over_http(api, staff, db_session, monkeypatch, failures, expected):
     from contextlib import asynccontextmanager
 
-    pending = []
-
     @asynccontextmanager
     async def session():
         yield db_session
@@ -443,14 +438,17 @@ async def test_bot_reindex_status_over_http(api, staff, db_session, monkeypatch,
             raise RuntimeError("Embedding provider unavailable")
         return {"faq": 1, "failed": failures}
 
-    monkeypatch.setattr(admin_bot, "spawn", pending.append)
-    monkeypatch.setattr(admin_bot, "AsyncSessionLocal", session)
-    monkeypatch.setattr(admin_bot, "reindex_all", reindex)
+    monkeypatch.setattr(index_worker, "AsyncSessionLocal", session)
+    monkeypatch.setattr(index_worker.bot_indexer, "reindex_all", reindex)
+    monkeypatch.setattr(index_worker, "_RETRY_SECONDS", 0)
 
     started = await api.post("/admin/bot/reindex?scope=faq", headers=staff.a)
     path = f"/admin/bot/reindex/{started.json()['job_id']}"
     assert (await api.get(path, headers=staff.a)).json()["status"] == "running"
-    await pending.pop()
+    for attempt in range(3 if failures is None else 1):
+        assert await index_worker.process_next_job()
+        if failures is None and attempt < 2:
+            assert (await api.get(path, headers=staff.a)).json()["status"] == "running"
     result = (await api.get(path, headers=staff.a)).json()
     assert result["status"] == expected
     assert result["finished_at"]
@@ -479,8 +477,8 @@ async def test_document_index_status_over_http(api, staff, db_session, make_docu
     from contextlib import asynccontextmanager
     from app.config import settings
     from app.services import bot_indexer
+    from app.services.index_queue import enqueue_source
 
-    pending = []
     document = await make_document(title="Подключение шкафа")
     path = f"/admin/bot/index-status/document/{document.id}"
 
@@ -494,16 +492,16 @@ async def test_document_index_status_over_http(api, staff, db_session, make_docu
     async def embed(_text):
         return [0.25] * 384
 
-    monkeypatch.setattr("app.database.AsyncSessionLocal", session)
-    monkeypatch.setattr(bot_indexer, "spawn", pending.append)
+    monkeypatch.setattr(index_worker, "AsyncSessionLocal", session)
     monkeypatch.setattr(bot_indexer, "_extract_text", no_text)
     monkeypatch.setattr(bot_indexer.yandex_service, "embed_document", embed)
     monkeypatch.setattr(settings, "embedding_provider", "local")
 
     assert (await api.get(path, headers=staff.o)).json()["status"] == "unknown"
-    bot_indexer.schedule_reindex_document(document.id)
+    await enqueue_source(db_session, "document", document.id)
+    await db_session.commit()
     assert (await api.get(path, headers=staff.o)).json()["status"] == "running"
-    await pending.pop()
+    assert await index_worker.process_next_job()
     assert (await api.get(path, headers=staff.o)).json() == {
         "status": "partial", "chunk_count": 1, "index_model": settings.knowledge_index,
     }

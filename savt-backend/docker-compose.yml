@@ -26,18 +26,14 @@ services:
     # контейнеров (docker run) и с самого хоста интернет доступен нормально.
     # network: host пускает сборку через сеть хоста напрямую, в обход
     # изолированной сети билдера.
-    build:
+    build: &backend-build
       context: .
       network: host
     restart: unless-stopped
     # Лёгкий init-процесс (tini) вторым уровнем над uvicorn: подбирает завершившиеся дочерние
     # процессы (LibreOffice, ffmpeg), иначе они остаются зомби — uvicorn их не подбирает
     init: true
-    # Потолок памяти: в покое api занимает около 120 МБ, а тяжёлые операции (индексация
-    # большого документа, конвертация через LibreOffice) — сотни. Без потолка runaway-процесс
-    # забирает память всего сервера (5,3 ГБ, из них до 2,5 ГБ у ClamAV), а с подкачкой на 4 ГБ
-    # вместо быстрого перезапуска долго тормозит всё. memswap_limit равен mem_limit: подкачка
-    # api запрещена, при превышении его быстро убивает, restart поднимает заново
+    # Ограничиваем память API отдельно от воркера индексации.
     mem_limit: ${API_MEMORY_LIMIT:-1200m}
     memswap_limit: ${API_MEMORY_LIMIT:-1200m}
     env_file:
@@ -47,6 +43,29 @@ services:
       - ./firebase-credentials.json:/code/firebase-credentials.json:ro
       - ./models:/code/models
       - project_folders:/mnt/projects
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  index-worker:
+    build: *backend-build
+    command: ["python", "-m", "app.index_worker"]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    mem_limit: ${INDEX_WORKER_MEMORY_LIMIT:-1536m}
+    memswap_limit: ${INDEX_WORKER_MEMORY_LIMIT:-1536m}
+    cpus: ${INDEX_WORKER_CPUS:-1.0}
+    env_file:
+      - .env
+    volumes:
+      - ./uploads:/code/uploads:ro
+      - ./models:/code/models:ro
     depends_on:
       db:
         condition: service_healthy

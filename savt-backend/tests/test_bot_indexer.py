@@ -635,6 +635,9 @@ async def test_prune_removes_embeddings_of_vanished_sources(db_session, fakes):
 
 
 async def test_background_reindex_of_one_document(db_session, fakes, make_document, monkeypatch):
+    from app import index_worker
+    from app.services.index_queue import enqueue_source
+
     class Ctx:
         async def __aenter__(self):
             return db_session
@@ -642,14 +645,19 @@ async def test_background_reindex_of_one_document(db_session, fakes, make_docume
         async def __aexit__(self, *exc):
             return False
 
-    pending = []
-    monkeypatch.setattr("app.database.AsyncSessionLocal", lambda: Ctx())
-    monkeypatch.setattr(bot_indexer, "spawn", pending.append)
+    async def idle_heartbeat(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(index_worker, "AsyncSessionLocal", lambda: Ctx())
+    monkeypatch.setattr(index_worker, "_heartbeat", idle_heartbeat)
     doc = await make_document(file_url="/static/documents/missing.pdf", title="Фоновый")
 
-    bot_indexer.schedule_reindex_document(doc.id)
-    bot_indexer.schedule_reindex_document(999999)       # нет такого документа — ничего не случается
-    for task in pending:
-        await task
+    await enqueue_source(db_session, "document", doc.id)
+    await enqueue_source(db_session, "document", doc.id)
+    await enqueue_source(db_session, "document", 999999)
+    await db_session.commit()
+    assert await index_worker.process_next_job()
+    assert await index_worker.process_next_job()
+    assert not await index_worker.process_next_job()
 
     assert len(await _embeddings(db_session, "document", doc.id)) == 1

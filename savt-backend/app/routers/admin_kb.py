@@ -1,13 +1,8 @@
-import logging
-
 from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.core.background import spawn
 from app.core.constants import RoleName
 from app.core.dependencies import get_session, require_role
-from app.database import AsyncSessionLocal
 from app.models.user import User
 from app.schemas.kb import (
     KbArticleCreateIn,
@@ -20,31 +15,8 @@ from app.schemas.kb import (
     KbCategoryUpdateIn,
 )
 from app.schemas.pagination import PageOut
-from app.services import indexing_status
 from app.services.kb_service import KbArticleService, KbCategoryService
 
-
-_log = logging.getLogger(__name__)
-
-
-def _reindex_kb(article_id: int) -> None:
-    key = (settings.knowledge_index, "kb_article", article_id)
-    run = indexing_status.begin(key)
-
-    async def _task():
-        from app.models.kbarticle import KbArticle
-        from app.services.bot_indexer import index_kb_article
-        try:
-            with indexing_status.track(key, run):
-                async with AsyncSessionLocal() as s:
-                    article = await s.get(KbArticle, article_id)
-                    if article:
-                        await index_kb_article(s, article)
-                        await s.commit()
-                    run.status = "succeeded"
-        except Exception:
-            _log.exception("Фоновая переиндексация статьи КБ %s не удалась", article_id)
-    spawn(_task())
 
 router = APIRouter(prefix="/admin/kb", tags=["admin: kb"])
 
@@ -125,7 +97,6 @@ async def create_article(
     session: AsyncSession = Depends(get_session),
 ):
     article = await KbArticleService(session).create(payload)
-    _reindex_kb(article.id)
     return article
 
 
@@ -137,7 +108,6 @@ async def update_article(
     session: AsyncSession = Depends(get_session),
 ):
     article = await KbArticleService(session).update(article_id, payload)
-    _reindex_kb(article.id)
     return article
 
 
@@ -160,7 +130,6 @@ async def add_attachment(
     session: AsyncSession = Depends(get_session),
 ):
     att = await KbArticleService(session).add_attachment(article_id, file)
-    _reindex_kb(article_id)
     return att
 
 
@@ -172,4 +141,3 @@ async def delete_attachment(
     session: AsyncSession = Depends(get_session),
 ):
     await KbArticleService(session).delete_attachment(article_id, att_id)
-    _reindex_kb(article_id)

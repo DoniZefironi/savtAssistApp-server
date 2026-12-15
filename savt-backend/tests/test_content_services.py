@@ -42,7 +42,7 @@ from app.schemas.kb import (
     KbCategoryCreateIn,
     KbCategoryUpdateIn,
 )
-from app.services import bot_indexer, document_service, kb_service, notification_service, project_folder_service
+from app.services import document_service, kb_service, notification_service, project_folder_service
 from app.services.document_service import AdminDocumentService, UserDocumentService
 from app.services.faq_service import FaqCategoryService, FaqEntryService
 from app.services.kb_service import KbArticleService, KbCategoryService
@@ -66,7 +66,13 @@ def env(monkeypatch):
     monkeypatch.setattr(project_folder_service, "schedule_document_mirror", e.mirrored.append)
     monkeypatch.setattr(project_folder_service, "schedule_document_removal", lambda **kw: e.removed_docs.append(kw))
     monkeypatch.setattr(project_folder_service, "schedule_photo_removal", lambda **kw: e.removed_photos.append(kw))
-    monkeypatch.setattr(bot_indexer, "schedule_reindex_document", e.reindexed.append)
+    enqueue = document_service.enqueue_source
+
+    async def record_enqueue(session, scope, source_id):
+        e.reindexed.append(source_id)
+        await enqueue(session, scope, source_id)
+
+    monkeypatch.setattr(document_service, "enqueue_source", record_enqueue)
     monkeypatch.setattr(notification_service, "send_push", push)
     return e
 

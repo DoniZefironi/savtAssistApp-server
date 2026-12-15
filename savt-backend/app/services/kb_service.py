@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.services.index_queue import enqueue_source
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
 from app.repositories.favorite import FavoriteRepository
@@ -102,6 +103,7 @@ class KbArticleService:
             title=data.title,
             description=data.description,
         )
+        await enqueue_source(self.session, "kb_article", article.id)
         await self.session.commit()
         await self.session.refresh(article)
         return await self._to_detail(article)
@@ -115,6 +117,7 @@ class KbArticleService:
                 article.content = value
             else:
                 setattr(article, field, value)
+        await enqueue_source(self.session, "kb_article", article.id)
         await self.session.commit()
         await self.session.refresh(article)
         return await self._to_detail(article)
@@ -202,6 +205,7 @@ class KbArticleService:
             mime_type=info.mime_type,
             title=title,
         )
+        await enqueue_source(self.session, "kb_article", article_id)
         await self.session.commit()
         await self.session.refresh(att)
         return KbAttachmentOut.model_validate(att)
@@ -211,6 +215,7 @@ class KbArticleService:
         if att is None or att.article_id != article_id:
             raise NotFoundError("Вложение не найдено")
         await self.repo.delete_attachment(att)
+        await enqueue_source(self.session, "kb_article", article_id)
         await self.session.commit()
 
     async def download_attachment(self, article_id: int, att_id: int) -> tuple[Path, str, str]:

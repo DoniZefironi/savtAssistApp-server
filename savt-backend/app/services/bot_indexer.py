@@ -8,14 +8,14 @@ from pathlib import Path
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.background import spawn
 from app.models.document import Document
 from app.config import settings
 from app.models.embedding import Embedding
 from app.models.faq_entry import FaqEntry
 from app.models.kbarticle import KbArticle
 from app.models.kb_article_attachment import KbArticleAttachment
-from app.services import indexing_status, yandex_service
+from app.services import yandex_service
+from app.services.index_queue import IndexSource, enqueue_source
 
 logger = logging.getLogger(__name__)
 
@@ -564,29 +564,6 @@ async def index_document(session: AsyncSession, doc: Document) -> None:
     )
 
 
-def schedule_reindex_document(doc_id: int) -> None:
-    """Фоновая (best-effort) переиндексация одного документа — после создания
-    через форму загрузки или после смены is_internal через PATCH. Отдельная
-    сессия — вызывается уже после commit основного запроса, не должна его
-    блокировать/ронять."""
-    key = (settings.knowledge_index, "document", doc_id)
-    run = indexing_status.begin(key)
-
-    async def _task():
-        from app.database import AsyncSessionLocal
-        try:
-            with indexing_status.track(key, run):
-                async with AsyncSessionLocal() as s:
-                    doc = await s.get(Document, doc_id)
-                    if doc:
-                        await index_document(s, doc)
-                        await s.commit()
-                    run.status = "succeeded"
-        except Exception:
-            logger.exception("Фоновая переиндексация документа %s не удалась", doc_id)
-    spawn(_task())
-
-
 async def _resolve_project_document_scope(session: AsyncSession, project_id: int) -> tuple[set[int], set[int]]:
     """project_id + все его дочерние проекты (рекурсивно) → их ID и ID всех их
     ШУ — та же область, что видит бот в чате этого проекта (см.
@@ -618,8 +595,8 @@ async def _resolve_project_document_scope(session: AsyncSession, project_id: int
 
 
 async def _reindex_model(
-    session: AsyncSession, model, source_type: str, index, already: set, stats: dict, label: str,
-    scope_filter=None,
+    session: AsyncSession, model, source_type: IndexSource, index, already: set, stats: dict, label: str,
+    scope_filter=None, *, retry_failed: bool = False,
 ) -> None:
     """Индексирует все записи модели, кроме уже проиндексированных. Сначала
     читаются только id, а сама запись загружается внутри try: после rollback()
@@ -632,27 +609,26 @@ async def _reindex_model(
         if (source_type, source_id) in already:
             stats["skipped"] += 1
             continue
-        key = (settings.knowledge_index, source_type, source_id)
-        run = indexing_status.begin(key)
         try:
-            with indexing_status.track(key, run):
-                source = await session.get(model, source_id)
-                if source is None:
-                    stats["skipped"] += 1
-                else:
-                    await index(session, source)
-                    await session.commit()
-                    stats[source_type] += 1
-                run.status = "succeeded"
+            source = await session.get(model, source_id)
+            if source is None:
+                stats["skipped"] += 1
+            else:
+                await index(session, source)
+                await session.commit()
+                stats[source_type] += 1
         except Exception:
             await session.rollback()
             stats["failed"] += 1
             logger.exception("Индексация %s %s не удалась", label, source_id)
+            if retry_failed:
+                await enqueue_source(session, source_type, source_id)
+                await session.commit()
 
 
 async def reindex_all(
     session: AsyncSession, force: bool = False,
-    scope: str = "all", project_id: int | None = None,
+    scope: str = "all", project_id: int | None = None, *, retry_failed: bool = False,
 ) -> dict:
     """Индексирует только ещё не проиндексированные записи.
     force=True — переиндексирует всё (старое поведение).
@@ -694,10 +670,13 @@ async def reindex_all(
         already = set()
 
     if scope in ("all", "knowledge", "faq"):
-        await _reindex_model(session, FaqEntry, "faq", index_faq_entry, already, stats, "FAQ")
+        await _reindex_model(session, FaqEntry, "faq", index_faq_entry, already, stats, "FAQ", retry_failed=retry_failed)
 
     if scope in ("all", "knowledge", "kb_article"):
-        await _reindex_model(session, KbArticle, "kb_article", index_kb_article, already, stats, "статьи КБ")
+        await _reindex_model(
+            session, KbArticle, "kb_article", index_kb_article, already, stats, "статьи КБ",
+            retry_failed=retry_failed,
+        )
 
     if scope in ("all", "document"):
         scope_filter = None
@@ -706,6 +685,7 @@ async def reindex_all(
             scope_filter = or_(Document.project_id.in_(project_ids), Document.cabinet_id.in_(cabinet_ids))
         await _reindex_model(
             session, Document, "document", index_document, already, stats, "документа", scope_filter,
+            retry_failed=retry_failed,
         )
 
     return stats

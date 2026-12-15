@@ -14,7 +14,6 @@ from app.schemas.documents import (
     RejectDocumentRequestIn,
 )
 from app.schemas.pagination import PageOut
-from app.services.bot_indexer import schedule_reindex_document
 from app.services.document_service import AdminDocumentService
 
 router = APIRouter(tags=["admin: documents"])
@@ -54,7 +53,6 @@ async def create_document(
         actor_id=actor.id,
         actor_role=actor_role,
     )
-    schedule_reindex_document(doc.id)
     return doc
 
 # Все документы

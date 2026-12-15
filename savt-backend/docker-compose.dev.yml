@@ -10,6 +10,10 @@ services:
       - ./uploads:/code/uploads
       - ./firebase-credentials.json:/code/firebase-credentials.json:ro
 
+  index-worker:
+    volumes:
+      - ./app:/code/app:ro
+
   nginx:
     ports: !override
       - "80:80"

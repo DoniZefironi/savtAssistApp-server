@@ -14,7 +14,7 @@ from app.core.limiter import limiter
 from app.core.security import create_access_token
 from app.core.signed_urls import sign_url, sign_url_long, strip_signature, verify_signature
 from app.repositories.messenger import MessengerLinkRepository
-from app.routers import admin_bot, admin_faq, admin_kb
+from app.routers import admin_bot
 from app.services import bot_indexer, kb_service, project_folder_service, upload_service
 
 
@@ -242,8 +242,10 @@ async def test_folder_sync_buttons(api, staff, make_project, tmp_path, monkeypat
 # --- фоновая переиндексация из админки ---
 
 async def test_admin_reindex_tasks(db_session, monkeypatch):
+    from app import index_worker
+    from app.services.index_queue import enqueue_source
+
     done = []
-    tasks = []
 
     async def index_kb(session, article):
         done.append(("kb", article.id))
@@ -251,7 +253,7 @@ async def test_admin_reindex_tasks(db_session, monkeypatch):
     async def index_faq(session, entry):
         done.append(("faq", entry.id))
 
-    async def reindex_all(session, force=False, scope="all", project_id=None):
+    async def reindex_all(session, force=False, scope="all", project_id=None, *, retry_failed=False):
         done.append(("all", force, scope, project_id))
         return {"ok": 1}
 
@@ -263,24 +265,20 @@ async def test_admin_reindex_tasks(db_session, monkeypatch):
     article = await KbArticleService(db_session).create(KbArticleCreateIn(category_id=kb_cat.id, title="Статья"))
     faq_cat = await FaqCategoryService(db_session).create(FaqCategoryCreateIn(name="Общее"))
     entry = await FaqEntryService(db_session).create(FaqEntryCreateIn(category_id=faq_cat.id, question="Вопрос тут?", answer="Ответ"))
-    for module in (admin_kb, admin_faq, admin_bot):
-        monkeypatch.setattr(module, "spawn", tasks.append)
-        monkeypatch.setattr(module, "AsyncSessionLocal", lambda: _SessionContext(db_session))
+    monkeypatch.setattr(index_worker, "AsyncSessionLocal", lambda: _SessionContext(db_session))
     monkeypatch.setattr(bot_indexer, "index_kb_article", index_kb)
     monkeypatch.setattr(bot_indexer, "index_faq_entry", index_faq)
-    monkeypatch.setattr(admin_bot, "reindex_all", reindex_all)
+    monkeypatch.setattr(bot_indexer, "reindex_all", reindex_all)
 
-    admin_kb._reindex_kb(article.id)
-    admin_kb._reindex_kb(999999)                  # статьи уже нет — тихо ничего не делаем
-    admin_faq._reindex_faq(entry.id)
-    admin_faq._reindex_faq(999999)
-    for task in tasks:
-        await task
-    assert done == [("kb", article.id), ("faq", entry.id)]
+    await enqueue_source(db_session, "kb_article", 999999)
+    await enqueue_source(db_session, "faq", 999999)
+    await db_session.commit()
+    for _ in range(4):
+        assert await index_worker.process_next_job()
+    assert set(done) == {("kb", article.id), ("faq", entry.id)}
 
-    tasks.clear()
     await admin_bot.reindex(force=True, scope="faq", project_id=None, _=None, session=db_session)
-    await tasks[0]
+    assert await index_worker.process_next_job()
     assert done[-1] == ("all", True, "faq", None)
 
 

@@ -1,4 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.services.index_queue import enqueue_source
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
 from app.repositories.faq import FaqCategoryRepository, FaqEntryRepository
@@ -84,6 +85,7 @@ class FaqEntryService:
 
     async def create(self, data: FaqEntryCreateIn) -> FaqEntryOut:
         entry = await self.repo.create(data.category_id, data.question, data.answer)
+        await enqueue_source(self.session, "faq", entry.id)
         await self.session.commit()
         await self.session.refresh(entry)
         return FaqEntryOut.model_validate(entry)
@@ -95,6 +97,7 @@ class FaqEntryService:
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(entry, field, value)
         entry.version += 1
+        await enqueue_source(self.session, "faq", entry.id)
         await self.session.commit()
         await self.session.refresh(entry)
         return FaqEntryOut.model_validate(entry)

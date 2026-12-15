@@ -1,15 +1,9 @@
-import logging
-
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.core.background import spawn
 from app.core.constants import RoleName
 from app.core.dependencies import get_session, require_role
-from app.database import AsyncSessionLocal
 from app.models.user import User
-from app.services import indexing_status
 from app.schemas.faq import (
     FaqCategoryCreateIn,
     FaqCategoryOut,
@@ -21,28 +15,6 @@ from app.schemas.faq import (
 from app.schemas.pagination import PageOut
 from app.services.faq_service import FaqCategoryService, FaqEntryService
 
-
-_log = logging.getLogger(__name__)
-
-
-def _reindex_faq(entry_id: int) -> None:
-    key = (settings.knowledge_index, "faq", entry_id)
-    run = indexing_status.begin(key)
-
-    async def _task():
-        from app.models.faq_entry import FaqEntry
-        from app.services.bot_indexer import index_faq_entry
-        try:
-            with indexing_status.track(key, run):
-                async with AsyncSessionLocal() as s:
-                    entry = await s.get(FaqEntry, entry_id)
-                    if entry:
-                        await index_faq_entry(s, entry)
-                        await s.commit()
-                    run.status = "succeeded"
-        except Exception:
-            _log.exception("Фоновая переиндексация FAQ %s не удалась", entry_id)
-    spawn(_task())
 
 router = APIRouter(prefix="/admin/faq", tags=["admin: faq"])
 
@@ -98,7 +70,6 @@ async def create_entry(
     session: AsyncSession = Depends(get_session),
 ):
     entry = await FaqEntryService(session).create(payload)
-    _reindex_faq(entry.id)
     return entry
 
 
@@ -127,7 +98,6 @@ async def update_entry(
     session: AsyncSession = Depends(get_session),
 ):
     entry = await FaqEntryService(session).update(entry_id, payload)
-    _reindex_faq(entry.id)
     return entry
 
 

@@ -13,6 +13,7 @@ from app.repositories.tag import TagRepository
 from app.repositories.user import UserRepository
 from app.services import project_folder_service
 from app.services.audit_service import AuditLogger
+from app.services.index_queue import enqueue_source
 from app.services.request_resolution import ensure_pending, resolve_request
 from app.services.upload_service import UPLOAD_ROOT
 from app.schemas.documents import (
@@ -76,6 +77,7 @@ class AdminDocumentService:
         await self.session.flush()
         self.audit.log("document.create", "document", doc.id, actor_id, actor_role,
                        {"title": doc.title, "cabinet_id": cabinet_id, "project_id": project_id})
+        await enqueue_source(self.session, "document", doc.id)
         await self.session.commit()
         await self.session.refresh(doc)
         project_folder_service.schedule_document_mirror(doc.id)
@@ -96,14 +98,10 @@ class AdminDocumentService:
             setattr(doc, field, value)
         if changed:
             self.audit.log("document.update", "document", doc_id, actor_id, actor_role, {"fields": list(changed.keys())})
+            if "is_internal" in changed or changed.get("allow_telephony_answers") is True:
+                await enqueue_source(self.session, "document", doc_id)
             await self.session.commit()
             await self.session.refresh(doc)
-            if "is_internal" in changed or changed.get("allow_telephony_answers") is True:
-                # Открыли — переиндексировать, чтобы стал находиться поиском бота.
-                # Закрыли — переиндексировать тоже: index_document для is_internal
-                # сам чистит уже существующие эмбеддинги (см. bot_indexer.py).
-                from app.services.bot_indexer import schedule_reindex_document
-                schedule_reindex_document(doc_id)
         return DocumentOut.model_validate(doc)
 
     async def list_documents(
