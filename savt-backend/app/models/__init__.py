@@ -54,6 +54,7 @@ from app.models.reclamation import Reclamation
 from app.models.reclamation_attachment import ReclamationAttachment
 from app.models.reclamation_bitrix_outbox import ReclamationBitrixOutbox
 from app.models.upload_log import UploadLog
+from app.models.bitrix_deal_sync_state import BitrixDealSyncState
 
 __all__ = [
     "Role", "User", "RefreshToken", "PhoneVerificationCode",
@@ -71,5 +72,5 @@ __all__ = [
     "PasswordResetRequest", "PromoMessage", "PromoScheduleSettings",
     "RegisterDefinition", "CabinetRegisterOverride", "CabinetTelemetryEvent",
     "CabinetRegisterState", "Reclamation", "ReclamationAttachment", "ReclamationBitrixOutbox",
-    "UploadLog",
+    "UploadLog", "BitrixDealSyncState",
 ]

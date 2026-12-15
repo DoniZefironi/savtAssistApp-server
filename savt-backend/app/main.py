@@ -63,6 +63,7 @@ from app.routers import admin_phone_change_requests as admin_phone_change_reques
 from app.routers import telephony as telephony_router
 from app.routers import telemetry_webhooks as telemetry_webhooks_router
 from app.routers import admin_telemetry as admin_telemetry_router
+from app.routers import admin_integrations as admin_integrations_router
 from app.routers import admin_sim as admin_sim_router
 from app.routers import admin_registration_requests as admin_registration_requests_router
 from app.routers import admin_password_reset_requests as admin_password_reset_requests_router
@@ -326,6 +327,7 @@ app.include_router(admin_phone_change_requests_router.router)
 app.include_router(telephony_router.router)
 app.include_router(telemetry_webhooks_router.router)
 app.include_router(admin_telemetry_router.router)
+app.include_router(admin_integrations_router.router)
 app.include_router(admin_sim_router.router)
 app.include_router(admin_registration_requests_router.router)
 app.include_router(admin_password_reset_requests_router.router)

@@ -9,6 +9,8 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.config import settings
+from app.models.audit_log import AuditLog
+from app.models.bitrix_deal_sync_state import BitrixDealSyncState
 from app.models.project import Project
 from app.repositories.project import ProjectContactRepository
 from app.services import bitrix_service, bitrix_webhook_service as hooks, project_code_service, project_folder_service
@@ -372,7 +374,7 @@ async def test_webhook_when_deal_cannot_be_loaded_creates_nothing(db_session, mo
     assert bitrix.created_folders == []
 
 
-async def test_recent_deal_reconciliation_creates_only_missing_projects(db_session, monkeypatch, bitrix):
+async def test_recent_deal_reconciliation_creates_only_missing_projects(db_session, api, tokens, monkeypatch, bitrix):
     existing, _ = await hooks.upsert_project_from_deal(db_session, deal("801", "26_801 Существующий"))
     deleted, _ = await hooks.upsert_project_from_deal(db_session, deal("802", "26_802 Удалённый"))
     deleted.deleted_at = datetime.now(timezone.utc)
@@ -400,3 +402,53 @@ async def test_recent_deal_reconciliation_creates_only_missing_projects(db_sessi
     assert existing.name == "26_801 Существующий"
     assert deleted.deleted_at is not None
     assert await _projects(db_session, "25_804") == []
+
+    sync = await db_session.get(BitrixDealSyncState, 1)
+    assert (sync.status, sync.checked, sync.created, sync.failed) == ("succeeded", 4, 0, 0)
+    last_success = sync.last_success_at
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("Не удалось получить сделки")
+
+    monkeypatch.setattr(bitrix_service, "list_deals", unavailable)
+    await hooks.reconcile_recent_bitrix_deals()
+    await db_session.refresh(sync)
+    assert sync.status == "failed"
+    assert sync.last_success_at == last_success
+    response = await api.get(
+        "/admin/integrations/bitrix", headers={"Authorization": f"Bearer {tokens['admin']}"},
+    )
+    assert response.status_code == 200
+    assert response.json()["last_run"]["status"] == "failed"
+    assert response.json()["last_run"]["last_success_at"] is not None
+    assert "example.test" not in response.text
+
+
+async def test_manual_bitrix_deal_check_and_import(api, db_session, tokens, bitrix, monkeypatch):
+    headers = {"Authorization": f"Bearer {tokens['admin']}"}
+    path = "/admin/integrations/bitrix/deals/980"
+    monkeypatch.setattr(settings, "bitrix_webhook_url", "https://example.test/rest/1/key")
+
+    async def get_deal(deal_id):
+        return deal(deal_id, "26_980 Пропущенный проект")
+
+    monkeypatch.setattr(bitrix_service, "get_deal", get_deal)
+    preview = await api.get(path, headers=headers)
+    assert preview.status_code == 200 and preview.json()["status"] == "ready"
+    assert await _projects(db_session, "26_980") == []
+
+    imported = await api.post(f"{path}/import", headers=headers)
+    assert imported.status_code == 200 and imported.json()["status"] == "imported"
+    [project] = await _projects(db_session, "26_980")
+    assert imported.json()["project_id"] == project.id
+    assert (await api.post(f"{path}/import", headers=headers)).json()["status"] == "linked"
+    assert bitrix.created_folders == [project.id]
+
+    project.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+    assert (await api.post(f"{path}/import", headers=headers)).json()["status"] == "archived"
+    assert project.deleted_at is not None
+    audit = (await db_session.scalars(select(AuditLog).where(
+        AuditLog.action == "project.import_bitrix_deal", AuditLog.entity_id == project.id,
+    ))).one()
+    assert audit.payload == {"bitrix_deal_id": "980"}

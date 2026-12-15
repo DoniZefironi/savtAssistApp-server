@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -139,6 +139,7 @@ class Settings(BaseSettings):
     telephony_vibecode_model: str = "bitrix/bitrixgpt-5.5"
 
     telemetry_history_retention_days: int = 14
+    telemetry_stale_seconds: int = Field(default=300, gt=0)
 
     project_folders_root: str = ""
     # full — синхронизируются папки всех проектов. create_only — только папки, которые завёл
