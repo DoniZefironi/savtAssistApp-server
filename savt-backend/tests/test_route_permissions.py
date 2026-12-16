@@ -12,6 +12,7 @@
 3. Токены: гостевой, чужого типа, просроченный, уволенного/заблокированного,
    несуществующего пользователя и токен с подделанной ролью.
 """
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -53,6 +54,37 @@ def test_permissions_match_the_snapshot():
         "Права маршрутов изменились. Если это намеренно — обновите эталон: "
         "python -m tests.route_permissions > tests/route_permissions.txt и проверьте diff."
     )
+
+
+async def test_superadmin_system_snapshot_freshness(api, tokens, monkeypatch, tmp_path):
+    from app.routers import admin_system
+
+    snapshot_path = tmp_path / "status.json"
+    monkeypatch.setattr(admin_system, "STATUS_FILE", snapshot_path)
+    headers = {"Authorization": f"Bearer {tokens['superadmin']}"}
+    route = "/admin/system/status"
+    response = await api.get(route, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"status": "unavailable", "snapshot": None}
+
+    snapshot = {
+        "host": {
+            "memory_total_bytes": 2048, "memory_available_bytes": 1024,
+            "load_average_1m": 0.1, "cpu_count": 2, "uptime_seconds": 1000, "disks": {},
+        },
+        "api_health": "ok",
+        "services": [{"name": "db", "state": "running", "health": "healthy", "private_field": "ignored"}],
+    }
+    for age, expected in ((10, "ok"), (600, "stale")):
+        snapshot["sampled_at"] = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+        snapshot_path.write_text(json.dumps(snapshot))
+        response = await api.get(route, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        result = response.json()
+        assert result["status"] == expected
+        assert result["snapshot"]["services"][0]["health"] == "healthy"
+        assert "private_field" not in result["snapshot"]["services"][0]
 
 
 def test_every_route_is_covered_and_nothing_unexpected_is_public():

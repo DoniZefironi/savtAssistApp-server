@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect SAVT Assist host and Docker metrics
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/savt-system-monitor
+ExecStart=/usr/bin/python3 /usr/local/libexec/savt-system-monitor.py
+StateDirectory=savt-system-monitor
+StateDirectoryMode=0755
+TimeoutStartSec=45s

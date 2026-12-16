@@ -115,6 +115,7 @@ POST   /admin/registration-requests/{request_id}/reject  operator
 GET    /admin/service-requests  operator
 PATCH  /admin/service-requests/{req_id}/status  operator
 GET    /admin/sim  operator
+GET    /admin/system/status  superadmin
 POST   /admin/tags  admin
 DELETE /admin/tags/{tag_id}  admin
 GET    /admin/users  operator

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh SAVT Assist system metrics
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=30s
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

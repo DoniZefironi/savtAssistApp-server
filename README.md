@@ -173,6 +173,33 @@ journalctl -u savt-api-start.service -n 30 --no-pager
 Если API уже здоров, проверка завершается сразу, а юнит показывает `active (exited)`.
 При проблеме с запуском см. `journalctl -u docker.service`. Ошибки CIFS в журнале Docker могут содержать пароль NAS.
 
+### Состояние системы для суперадминистратора
+
+В админке откройте «Настройки → Состояние системы». Показания собирает
+таймер systemd на Docker-хосте. API читает готовый снимок из каталога,
+смонтированного только для чтения. Свежесть отображается по времени замера,
+снимки старше двух минут помечаются как устаревшие.
+
+На сервере из каталога `savt-backend` установите и запустите сборщик:
+
+```bash
+sudo install -D -m 0644 deploy/savt-system-monitor.py /usr/local/libexec/savt-system-monitor.py
+sudo install -m 0644 deploy/savt-system-monitor.service deploy/savt-system-monitor.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start savt-system-monitor.service
+sudo systemctl enable --now savt-system-monitor.timer
+systemctl list-timers savt-system-monitor.timer
+```
+
+Для нестандартного имени проекта Docker Compose укажите его в
+`/etc/default/savt-system-monitor` как `SAVT_MONITOR_COMPOSE_PROJECT=имя_проекта`.
+По умолчанию используется `savt-backend`, админка определяется по имени
+контейнера `savt-assist-frontend`. Ошибки сборщика видны в
+`sudo journalctl -u savt-system-monitor.service -n 40 --no-pager`.
+
+После установки соберите и обновите контейнер `api` и выложите обновлённую
+админку. Изменений схемы базы данных для мониторинга нет.
+
 ### `telemetry-proxy` — отдельный .NET-сервис в этом же docker-compose
 
 Слушает MQTT-брокеры контроллеров ШУ (аварии/сообщения, карта регистров —
