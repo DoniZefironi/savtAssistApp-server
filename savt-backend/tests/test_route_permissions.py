@@ -87,6 +87,45 @@ async def test_superadmin_system_snapshot_freshness(api, tokens, monkeypatch, tm
         assert "private_field" not in result["snapshot"]["services"][0]
 
 
+async def test_superadmin_system_history_skips_gaps_and_keeps_zero(api, tokens, monkeypatch, tmp_path):
+    from app.routers import admin_system
+
+    history_path = tmp_path / "history.json"
+    monkeypatch.setattr(admin_system, "HISTORY_FILE", history_path)
+    headers = {"Authorization": f"Bearer {tokens['superadmin']}"}
+    route = "/admin/system/history"
+    assert (await api.get(route, headers=headers)).json()["points"] == []
+    assert (await api.get(route, params={"hours": 3}, headers=headers)).status_code == 422
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    base = now // 60 * 60 - 240
+    history_path.write_text(json.dumps({
+        "counters": {"instance": "not-returned"},
+        "points": [
+            {"at": base + 10, "cpu_percent": 20, "memory_percent": 50,
+             "requests": 30, "request_seconds": 30, "connections": 2},
+            {"at": base + 50, "cpu_percent": 40, "memory_percent": 60,
+             "requests": 0, "request_seconds": 40, "connections": 0},
+            {"at": base + 70, "cpu_percent": None, "memory_percent": 55,
+             "requests": None, "request_seconds": None, "connections": None},
+        ],
+    }))
+    response = await api.get(route, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    result = response.json()
+    assert "counters" not in result
+    assert result["requests_observed"] == 30
+    assert result["request_seconds"] == 70
+    points = {point["at"]: point for point in result["points"]}
+    assert points[base] == {
+        "at": base, "cpu_percent": 30, "memory_percent": 55,
+        "requests_per_minute": 25.71, "connections": 1,
+    }
+    assert points[base + 60]["requests_per_minute"] is None
+    assert points[base + 120]["memory_percent"] is None
+
+
 def test_every_route_is_covered_and_nothing_unexpected_is_public():
     public = sorted(f"{m} {p}" for (m, p), level in PERMISSIONS.items() if level == PUBLIC)
     # Вход и регистрация, публичные страницы QR, служебные и вебхуки (у вебхуков
