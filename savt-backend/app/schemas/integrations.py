@@ -21,6 +21,13 @@ class BitrixIntegrationOut(BaseModel):
     last_run: BitrixSyncRunOut | None = None
 
 
+class BitrixDealSearchOut(BaseModel):
+    deal_id: str
+    title: str | None = None
+    production_number: str | None = None
+    company_name: str | None = None
+
+
 class BitrixDealCheckOut(BaseModel):
     status: Literal["ready", "linked", "archived", "unavailable", "unrecognized_number", "imported"]
     deal_id: str

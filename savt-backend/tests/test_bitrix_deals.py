@@ -424,6 +424,47 @@ async def test_recent_deal_reconciliation_creates_only_missing_projects(db_sessi
     assert "example.test" not in response.text
 
 
+async def test_bitrix_deal_search_by_title_and_production_number(api, db_session, tokens, bitrix, monkeypatch):
+    monkeypatch.setattr(settings, "bitrix_webhook_url", "https://example.test/rest/1/key")
+    monkeypatch.setattr(settings, "bitrix_field_production_number", "UF_NUMBER")
+    path = "/admin/integrations/bitrix/deals"
+    headers = {"Authorization": f"Bearer {tokens['admin']}"}
+    deal_row = {"ID": "981", "TITLE": "Пропущенный проект", "UF_NUMBER": "26_981", "COMPANY_ID": "7"}
+    calls = []
+
+    async def list_deals(*, recent_first, filters):
+        assert recent_first
+        calls.append(filters)
+        return [deal_row], None
+
+    async def get_company_names(company_ids):
+        assert company_ids == {"7"}
+        return {"7": "Горсвет"}
+
+    monkeypatch.setattr(bitrix_service, "list_deals", list_deals)
+    monkeypatch.setattr(bitrix_service, "get_company_names", get_company_names)
+
+    by_title = await api.get(path, params={"q": "Пропущенный"}, headers=headers)
+    assert by_title.status_code == 200
+    assert calls == [{"%TITLE": "Пропущенный"}]
+    calls.clear()
+
+    by_number = await api.get(path, params={"q": "26_981"}, headers=headers)
+    assert by_number.status_code == 200
+    assert by_number.json() == by_title.json() == [{
+        "deal_id": "981", "title": "Пропущенный проект",
+        "production_number": "26_981", "company_name": "Горсвет",
+    }]
+    assert {"%UF_NUMBER": "26_981"} in calls
+    assert {"%TITLE": "26_981"} in calls
+    assert await _projects(db_session, "26_981") == []
+
+    forbidden = await api.get(path, params={"q": "26_981"}, headers={
+        "Authorization": f"Bearer {tokens['operator']}",
+    })
+    assert forbidden.status_code == 403
+
+
 async def test_manual_bitrix_deal_check_and_import(api, db_session, tokens, bitrix, monkeypatch):
     headers = {"Authorization": f"Bearer {tokens['admin']}"}
     path = "/admin/integrations/bitrix/deals/980"

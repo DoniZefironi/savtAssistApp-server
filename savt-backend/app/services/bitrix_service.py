@@ -738,7 +738,9 @@ def _deal_select_fields() -> list[str]:
     return fields
 
 
-async def list_deals(start: int = 0, *, recent_first: bool = False) -> tuple[list[dict], int | None]:
+async def list_deals(
+    start: int = 0, *, recent_first: bool = False, filters: dict[str, str] | None = None,
+) -> tuple[list[dict], int | None]:
     """Одна страница сделок CRM через crm.deal.list — для разового импорта уже
     существующих сделок (app/cli.py import-bitrix-deals). Возвращает (сделки, next):
     next передаётся в следующий вызов как start, None — сделок больше нет."""
@@ -747,6 +749,8 @@ async def list_deals(start: int = 0, *, recent_first: bool = False) -> tuple[lis
 
     url = f"{settings.bitrix_webhook_url.rstrip('/')}/crm.deal.list.json"
     payload = {"select": _deal_select_fields(), "start": start}
+    if filters:
+        payload["filter"] = filters
     if recent_first:
         payload["order"] = {"DATE_MODIFY": "DESC", "ID": "DESC"}
     resp = await _get_client().post(url, json=payload)
@@ -758,6 +762,22 @@ async def list_deals(start: int = 0, *, recent_first: bool = False) -> tuple[lis
 
     deals = [d for d in (data.get("result") or []) if "ID" in d]
     return deals, data.get("next")
+
+
+async def get_company_names(company_ids: set[str]) -> dict[str, str]:
+    if not company_ids:
+        return {}
+    result = await _call("crm.company.list", {
+        "filter": {"@ID": sorted(company_ids)},
+        "select": ["ID", "TITLE"],
+    })
+    if not isinstance(result, list):
+        return {}
+    return {
+        str(item["ID"]): item["TITLE"]
+        for item in result
+        if isinstance(item, dict) and item.get("ID") and isinstance(item.get("TITLE"), str)
+    }
 
 
 async def get_bitrix_user(bitrix_user_id: int | str) -> dict | None:

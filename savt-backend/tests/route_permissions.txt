@@ -50,6 +50,7 @@ POST   /admin/faq/entries  admin
 DELETE /admin/faq/entries/{entry_id}  admin
 PATCH  /admin/faq/entries/{entry_id}  admin
 GET    /admin/integrations/bitrix  admin
+GET    /admin/integrations/bitrix/deals  admin
 GET    /admin/integrations/bitrix/deals/{deal_id}  admin
 POST   /admin/integrations/bitrix/deals/{deal_id}/import  admin
 GET    /admin/integrations/mqtt/{cabinet_id}  admin
