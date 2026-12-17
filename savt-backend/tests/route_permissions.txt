@@ -86,6 +86,7 @@ GET    /admin/photos  operator
 POST   /admin/photos  admin
 DELETE /admin/photos/{photo_id}  admin
 PATCH  /admin/photos/{photo_id}  admin
+GET    /admin/photos/{photo_id}/thumbnail  operator
 GET    /admin/projects  operator
 POST   /admin/projects/decode-code  operator
 POST   /admin/projects/sync-folders  admin

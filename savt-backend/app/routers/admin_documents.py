@@ -1,9 +1,12 @@
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import RoleName
 from app.core.dependencies import get_role_from_token, get_session, require_role
+from app.core.exceptions import NotFoundError
 from app.models.user import User
+from app.repositories.document import PhotoRepository
 from app.schemas.documents import (
     ApproveDocumentRequestIn,
     DocumentOut,
@@ -15,6 +18,7 @@ from app.schemas.documents import (
 )
 from app.schemas.pagination import PageOut
 from app.services.document_service import AdminDocumentService
+from app.services.photo_thumbnail_service import photo_thumbnail
 
 router = APIRouter(tags=["admin: documents"])
 
@@ -141,6 +145,26 @@ async def list_photos(
     return await AdminDocumentService(session).list_photos(
         cabinet_id=cabinet_id, project_id=project_id, page=page, size=size
     )
+
+@router.get("/admin/photos/{photo_id}/thumbnail", response_class=Response)
+async def get_photo_thumbnail(
+    photo_id: int,
+    _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
+    session: AsyncSession = Depends(get_session),
+):
+    photo = await PhotoRepository(session).get_by_id(photo_id)
+    if photo is None:
+        raise NotFoundError("Фото не найдено")
+    url = photo.url
+    await session.rollback()
+    image = await photo_thumbnail(url)
+    if image is None:
+        raise NotFoundError("Миниатюра недоступна")
+    return Response(
+        image, media_type="image/webp",
+        headers={"Cache-Control": "private, max-age=60", "Vary": "Authorization"},
+    )
+
 
 # Изменить подпись
 @router.patch("/admin/photos/{photo_id}", response_model=PhotoOut)

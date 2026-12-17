@@ -8,13 +8,14 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 from sqlalchemy import select
 
 from app.core.limiter import limiter
 from app.core.security import create_access_token
 from app.models.audit_log import AuditLog
 from app import index_worker
-from app.services import chat_service, document_service, project_folder_service, push_service
+from app.services import chat_service, document_service, photo_thumbnail_service, project_folder_service, push_service
 from app.services.chat_service import ChatService
 from app.services.upload_service import FileInfo
 
@@ -248,6 +249,31 @@ async def test_photo_administration_over_http(api, staff, make_cabinet):
     assert (await api.patch(f"/admin/photos/{photo_id}", headers=staff.a, json={"caption": "Сбоку"})).json()["caption"] == "Сбоку"
     assert (await api.delete(f"/admin/photos/{photo_id}", headers=staff.a)).status_code == 204
     assert (await api.delete(f"/admin/photos/{photo_id}", headers=staff.a)).status_code == 404
+
+
+async def test_staff_get_a_small_thumbnail_for_an_existing_photo(api, staff, make_cabinet, tmp_path, monkeypatch):
+    cabinet = await make_cabinet()
+    files = tmp_path / "files"
+    files.mkdir()
+    source = files / "panel.jpg"
+    with Image.new("RGB", (1920, 1080), color="blue") as photo:
+        photo.save(source)
+    original = source.read_bytes()
+    monkeypatch.setattr(photo_thumbnail_service, "UPLOAD_ROOT", tmp_path)
+    create = await api.post(
+        "/admin/photos", headers=staff.a, files={"file": ("panel.jpg", original, "image/jpeg")},
+        data={"cabinet_id": str(cabinet.id)},
+    )
+    assert create.status_code == 201
+    path = f"/admin/photos/{create.json()['id']}/thumbnail"
+    assert (await api.get(path)).status_code == 401
+    result = await api.get(path, headers=staff.o)
+    assert result.status_code == 200 and result.headers["content-type"] == "image/webp"
+    assert "authorization" in {item.strip().lower() for item in result.headers["vary"].split(",")}
+    with Image.open(io.BytesIO(result.content)) as thumbnail:
+        assert thumbnail.size == (256, 144)
+    assert len(result.content) < len(original)
+    assert source.read_bytes() == original
 
 
 async def test_document_requests_are_decided_by_operators_too(api, staff, make_user, make_project, link_user_project,
