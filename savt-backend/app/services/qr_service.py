@@ -1,8 +1,11 @@
 import io
 from pathlib import Path
+from typing import Literal
 
 import qrcode
 from PIL import Image
+
+from app.config import settings
 
 LOGO_PATH = Path("/code/app/assets/savt_logo.png")
 
@@ -10,6 +13,11 @@ LOGO_PATH = Path("/code/app/assets/savt_logo.png")
 _LOGO_PADDING = 0
 # Логотип занимает 30% от размера QR-кода (максимум с ERROR_CORRECT_H ~30%, но современные сканеры читают до 35%)
 _LOGO_RATIO = 0.30
+
+
+def addition_qr_url(kind: Literal["project", "cabinet"], code: str | None) -> str:
+    return f"{settings.public_base_url.rstrip('/')}/add/{kind}/{code}"
+
 
 # Генерация кода
 def generate_qr(data: str) -> bytes:

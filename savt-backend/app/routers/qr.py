@@ -3,14 +3,13 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.core.constants import RoleName
 from app.core.dependencies import get_session, require_role
 from app.core.exceptions import NotFoundError
 from app.models.user import User
 from app.repositories.cabinet import CabinetRepository
 from app.repositories.project import ProjectRepository
-from app.services.qr_service import generate_qr
+from app.services.qr_service import addition_qr_url, generate_qr
 
 router = APIRouter(tags=["qr"])
 
@@ -39,7 +38,7 @@ async def get_project_qr(
     project = await repo.get_by_id(project_id)
     if project is None:
         raise NotFoundError("Проект не найден")
-    image_bytes = generate_qr(f"{settings.public_base_url.rstrip('/')}/add/project/{project.unique_code}")
+    image_bytes = generate_qr(addition_qr_url("project", project.unique_code))
     return Response(content=image_bytes, media_type="image/png")
 
 # Получение кур кода по существующему ШУ — для самостоятельного добавления
@@ -54,5 +53,5 @@ async def get_cabinet_qr(
     cabinet = await repo.get_by_id(cabinet_id)
     if cabinet is None:
         raise NotFoundError("ШУ не найден")
-    image_bytes = generate_qr(f"{settings.public_base_url.rstrip('/')}/add/cabinet/{cabinet.unique_code}")
+    image_bytes = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
     return Response(content=image_bytes, media_type="image/png")

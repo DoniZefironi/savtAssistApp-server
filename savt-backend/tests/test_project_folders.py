@@ -288,15 +288,23 @@ async def test_an_unknown_mode_works_as_create_only(db_session, nas, make_projec
     assert list((nas.root / "Космос").iterdir()) == []
 
 
-async def test_cabinet_subfolders_go_into_each_category(nas, make_cabinet):
-    cabinet = SimpleNamespace(id=1, object_number="29_099", admin_internal_name="Насосная")
+async def test_cabinet_subfolders_go_into_each_category(nas, monkeypatch):
+    cabinet = SimpleNamespace(id=1, object_number="29_099", admin_internal_name="Насосная", unique_code="cabinet-token")
+    generated = []
+    monkeypatch.setattr(pfs, "generate_qr", lambda url: generated.append(url) or PNG)
 
+    await pfs._ensure_cabinet_structure(nas.root, cabinet)
     await pfs._ensure_cabinet_structure(nas.root, cabinet)
 
     for category in pfs.CABINET_CATEGORIES:
         assert (nas.root / category / "29_099 Насосная").is_dir()
-    for subtype in pfs._MARKING_SUBTYPES:
-        assert (nas.root / "_Маркировка" / "29_099 Насосная" / subtype).is_dir()
+    marking = nas.root / "_Маркировка" / "29_099 Насосная"
+    assert [entry.name for entry in marking.iterdir()] == ["QR_SAVTASSIST_1.png"]
+    assert (marking / "QR_SAVTASSIST_1.png").read_bytes() == PNG
+    assert generated == ["https://app.test/add/cabinet/cabinet-token"]
+    (marking / "QR_SAVTASSIST_1.png").unlink()
+    await pfs._ensure_cabinet_structure(nas.root, cabinet)
+    assert (marking / "QR_SAVTASSIST_1.png").is_file()
 
 
 # --- зеркало документов ---
@@ -577,7 +585,7 @@ async def test_files_dropped_into_the_guide_folder_become_internal_documents(db_
 
 async def test_full_sync_lays_out_everything_and_is_repeatable(db_session, nas, make_user, make_chat, make_project, make_cabinet, make_document):
     project = await make_project(name="26_100 Космос", production_number="26_100")
-    cabinet = await make_cabinet(project_id=project.id, object_number="29_001", admin_internal_name="Насосная")
+    cabinet = await make_cabinet(project_id=project.id, object_number="29_001", admin_internal_name="Насосная", unique_code="sync-cabinet-token")
     project_doc = await make_document(project_id=project.id, title="Паспорт проекта", file_url=_upload(nas, "documents", "pp.pdf", b"%PDF-p"))
     cabinet_doc = await make_document(cabinet_id=cabinet.id, title="Паспорт ШУ", file_url=_upload(nas, "documents", "pc.pdf", b"%PDF-c"))
     await _photo(db_session, nas, project_id=project.id, caption="Общий вид")
@@ -589,6 +597,11 @@ async def test_full_sync_lays_out_everything_and_is_repeatable(db_session, nas, 
                         Message(chat_id=cabinet_chat.id, sender_id=owner.id, text="Вопрос по шкафу")])
     await db_session.flush()
     root = nas.root / "!2026" / "100 Космос"
+    marking = root / "_Маркировка"
+    (marking / "WAGO").mkdir(parents=True)
+    old_layout = marking / "29_001 Насосная" / "Coral"
+    old_layout.mkdir(parents=True)
+    (old_layout / "Таблички.cdr").write_bytes(b"existing layout")
 
     await pfs.sync_project_folder(db_session, project)
     (root / "_Руководство" / "Подсунутый файл.pdf").write_bytes(b"%PDF-x")
@@ -600,6 +613,11 @@ async def test_full_sync_lays_out_everything_and_is_repeatable(db_session, nas, 
     assert "Вопрос по проекту" in (root / "Переписка" / "Чат проекта — Клиент.txt").read_text(encoding="utf-8")
     assert "Вопрос по шкафу" in (root / "Переписка" / "29_001 Насосная" / "Чат ШУ — Клиент.txt").read_text(encoding="utf-8")
     assert (root / "_Маркировка" / "QR_SAVTASSIST.png").exists() and project.folder_name == "100 Космос" and project.folder_synced_at
+    assert {entry.name for entry in marking.iterdir() if entry.is_dir()} == {
+        "Coral", "Облако", "WAGO", "29_001 Насосная",
+    }
+    assert (marking / "29_001 Насосная" / f"QR_SAVTASSIST_{cabinet.id}.png").read_bytes().startswith(b"\x89PNG")
+    assert (old_layout / "Таблички.cdr").read_bytes() == b"existing layout"
     imported = (await db_session.execute(select(Document).where(Document.title == "Подсунутый файл"))).scalars().all()
     assert len(imported) == 1 and imported[0].is_internal and cabinet.folder_name == "29_001 Насосная"
     assert project_doc.id and cabinet_doc.id
@@ -634,7 +652,7 @@ async def test_nightly_pass_syncs_relocates_and_survives_failures(db_session, na
 
 async def test_background_wrappers_do_their_part(db_session, nas, make_user, make_chat, make_project, make_cabinet, make_document):
     project = await make_project(name="26_100 Космос", production_number="26_100")
-    cabinet = await make_cabinet(project_id=project.id, object_number="29_001", admin_internal_name="Насосная")
+    cabinet = await make_cabinet(project_id=project.id, object_number="29_001", admin_internal_name="Насосная", unique_code="background-cabinet-token")
     doc = await make_document(cabinet_id=cabinet.id, title="Паспорт ШУ", file_url=_upload(nas, "documents", "pc.pdf", b"%PDF-c"))
     root = nas.root / "!2026" / "100 Космос"
 
@@ -642,10 +660,14 @@ async def test_background_wrappers_do_their_part(db_session, nas, make_user, mak
     pfs.schedule_folder_creation(999999)
     await _run_background(nas)
     assert (root / "_Маркировка" / "QR_SAVTASSIST.png").exists()
+    assert {entry.name for entry in (root / "_Маркировка").iterdir() if entry.is_dir()} == {
+        "Coral", "Облако", "Wago",
+    }
 
     pfs.schedule_cabinet_folder(cabinet.id)
     await _run_background(nas)
     assert (root / "Фото" / "29_001 Насосная").is_dir()
+    assert (root / "_Маркировка" / "29_001 Насосная" / f"QR_SAVTASSIST_{cabinet.id}.png").is_file()
 
     pfs.schedule_document_mirror(doc.id)
     await _run_background(nas)

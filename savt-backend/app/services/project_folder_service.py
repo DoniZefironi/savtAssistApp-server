@@ -4,6 +4,7 @@ import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +18,7 @@ from app.models.project import Project
 from app.repositories.cabinet import CabinetRepository
 from app.repositories.document import DocumentRepository
 from app.repositories.project import ProjectRepository
-from app.services.qr_service import generate_qr
+from app.services.qr_service import addition_qr_url, generate_qr
 from app.services.upload_service import UPLOAD_ROOT, save_local_file
 from app.utils.project_year import project_year
 
@@ -41,8 +42,8 @@ TEMPLATE_SUBFOLDERS = [
 # _cabinet_folder_name). Единой папки-дубликата всего шаблона на ШУ нет:
 # подпапки ШУ разбросаны по этим четырём проектным категориям.
 CABINET_CATEGORIES = ["_Маркировка", "_Руководство", "Фото", "Переписка"]
-# Ещё один уровень внутри _Маркировка/{ШУ} — типы установленной маркировки
-_MARKING_SUBTYPES = ["Coral", "Облако", "Wago"]
+# Общие каталоги макетов в _Маркировка проекта.
+_SHARED_MARKING_FOLDERS = ("Coral", "Облако", "Wago")
 
 _CHAT_TITLES = {
     "project": "Чат проекта",
@@ -174,17 +175,38 @@ async def _ensure_structure(root: Path) -> None:
     for sub in TEMPLATE_SUBFOLDERS:
         await asyncio.to_thread((root / sub).mkdir, parents=True, exist_ok=True)
 
+    def ensure_shared_marking() -> None:
+        marking = root / "_Маркировка"
+        # На старой шаре уже может быть WAGO. Сохраняем существующий регистр.
+        existing = {entry.name.casefold() for entry in marking.iterdir() if entry.is_dir()}
+        for folder in _SHARED_MARKING_FOLDERS:
+            if folder.casefold() not in existing:
+                (marking / folder).mkdir(exist_ok=True)
+
+    await asyncio.to_thread(ensure_shared_marking)
+
 
 async def _ensure_cabinet_structure(root: Path, cabinet: Cabinet) -> None:
-    """Заводит подпапку ШУ там, где она положена по шаблону: внутри каждой из
-    CABINET_CATEGORIES (_Маркировка/{ШУ}, _Руководство/{ШУ}, Фото/{ШУ},
-    Переписка/{ШУ}), плюс типы маркировки внутри _Маркировка/{ШУ}. Пустая, пока
-    в неё не попадёт содержимое — до появления ШУ этих подпапок просто нет."""
+    """Создаёт папки ШУ по категориям и сохраняет QR в его разделе маркировки."""
     name = _cabinet_folder_name(cabinet)
     for category in CABINET_CATEGORIES:
         await asyncio.to_thread((root / category / name).mkdir, parents=True, exist_ok=True)
-    for subtype in _MARKING_SUBTYPES:
-        await asyncio.to_thread((root / "_Маркировка" / name / subtype).mkdir, parents=True, exist_ok=True)
+
+    if cabinet.unique_code:
+        # Номер и отображаемое имя шкафа могут совпадать у разных записей.
+        dest = root / "_Маркировка" / name / f"QR_SAVTASSIST_{cabinet.id}.png"
+        await asyncio.to_thread(_write_qr_if_missing, dest, addition_qr_url("cabinet", cabinet.unique_code))
+
+
+def _write_qr_if_missing(dest: Path, url: str) -> None:
+    if dest.is_file():
+        return
+    temp = dest.with_name(f".{dest.name}.{uuid4().hex}.tmp")
+    try:
+        temp.write_bytes(generate_qr(url))
+        temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 async def mirror_document_to_nas(dest_dir: Path, document: Document) -> None:
@@ -208,7 +230,7 @@ async def write_project_qr(root: Path, project: Project) -> None:
     см. app/routers/qr.py) картинкой в _Маркировка — печатается и клеится на
     объект физически, поэтому сканируется обычно обычной камерой телефона,
     не из самого приложения — отсюда https, а не кастомная схема savt://."""
-    image_bytes = generate_qr(f"{settings.public_base_url.rstrip('/')}/add/project/{project.unique_code}")
+    image_bytes = generate_qr(addition_qr_url("project", project.unique_code))
     dest = root / "_Маркировка" / _QR_FILENAME
     await asyncio.to_thread(dest.write_bytes, image_bytes)
 
