@@ -9,7 +9,7 @@ from app.services.upload_service import UPLOAD_ROOT
 
 
 _THUMBNAIL_SIZE = (256, 256)
-_MAX_SOURCE_PIXELS = 50_000_000
+_MAX_DECODED_PIXELS = 50_000_000
 _MAX_SOURCE_BYTES = 64 * 1024 * 1024
 _thumbnail_workers = CapacityLimiter(2)
 
@@ -37,9 +37,10 @@ def _load_thumbnail(url: str) -> bytes | None:
 @lru_cache(maxsize=128)
 def _render_thumbnail(source: Path, _mtime_ns: int, _file_size: int) -> bytes | None:
     with Image.open(source, formats=("JPEG", "PNG", "WEBP", "GIF", "BMP", "AVIF")) as original:
-        if original.width * original.height > _MAX_SOURCE_PIXELS:
-            return None
+        # JPEG can decode at a smaller resolution without allocating the full raster.
         original.draft("RGB", _THUMBNAIL_SIZE)
+        if original.width * original.height > _MAX_DECODED_PIXELS:
+            return None
         original.thumbnail(_THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
         image = ImageOps.exif_transpose(original)
         mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"

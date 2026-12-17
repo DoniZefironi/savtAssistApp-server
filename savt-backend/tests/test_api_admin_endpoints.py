@@ -256,7 +256,7 @@ async def test_staff_get_a_small_thumbnail_for_an_existing_photo(api, staff, mak
     files = tmp_path / "files"
     files.mkdir()
     source = files / "panel.jpg"
-    with Image.new("RGB", (1920, 1080), color="blue") as photo:
+    with Image.new("L", (8160, 6144), color=90) as photo:
         photo.save(source)
     original = source.read_bytes()
     monkeypatch.setattr(photo_thumbnail_service, "UPLOAD_ROOT", tmp_path)
@@ -271,7 +271,7 @@ async def test_staff_get_a_small_thumbnail_for_an_existing_photo(api, staff, mak
     assert result.status_code == 200 and result.headers["content-type"] == "image/webp"
     assert "authorization" in {item.strip().lower() for item in result.headers["vary"].split(",")}
     with Image.open(io.BytesIO(result.content)) as thumbnail:
-        assert thumbnail.size == (256, 144)
+        assert thumbnail.size == (256, 193)
     assert len(result.content) < len(original)
     assert source.read_bytes() == original
 
