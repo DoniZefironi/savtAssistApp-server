@@ -291,7 +291,13 @@ async def test_an_unknown_mode_works_as_create_only(db_session, nas, make_projec
 async def test_cabinet_subfolders_go_into_each_category(nas, monkeypatch):
     cabinet = SimpleNamespace(id=1, object_number="29_099", admin_internal_name="Насосная", unique_code="cabinet-token")
     generated = []
-    monkeypatch.setattr(pfs, "generate_qr", lambda url: generated.append(url) or PNG)
+    render = pfs.generate_qr
+
+    def generate(url):
+        generated.append(url)
+        return render(url)
+
+    monkeypatch.setattr(pfs, "generate_qr", generate)
 
     await pfs._ensure_cabinet_structure(nas.root, cabinet)
     await pfs._ensure_cabinet_structure(nas.root, cabinet)
@@ -299,12 +305,20 @@ async def test_cabinet_subfolders_go_into_each_category(nas, monkeypatch):
     for category in pfs.CABINET_CATEGORIES:
         assert (nas.root / category / "29_099 Насосная").is_dir()
     marking = nas.root / "_Маркировка" / "29_099 Насосная"
-    assert [entry.name for entry in marking.iterdir()] == ["QR_SAVTASSIST_1.png"]
-    assert (marking / "QR_SAVTASSIST_1.png").read_bytes() == PNG
+    expected = marking / "QR_SAVTASSIST_29_099.png"
+    assert list(marking.iterdir()) == [expected]
+    assert expected.read_bytes().startswith(b"\x89PNG")
     assert generated == ["https://app.test/add/cabinet/cabinet-token"]
-    (marking / "QR_SAVTASSIST_1.png").unlink()
+    expected.unlink()
+    (marking / "QR_SAVTASSIST_1.png").write_bytes(render(generated[0]))
     await pfs._ensure_cabinet_structure(nas.root, cabinet)
-    assert (marking / "QR_SAVTASSIST_1.png").is_file()
+    assert list(marking.iterdir()) == [expected]
+
+    original = expected.read_bytes()
+    duplicate = SimpleNamespace(**{**vars(cabinet), "id": 2, "unique_code": "other-token"})
+    await pfs._ensure_cabinet_structure(nas.root, duplicate)
+    assert expected.read_bytes() == original
+    assert (marking / "QR_SAVTASSIST_29_099_2.png").is_file()
 
 
 # --- зеркало документов ---
@@ -616,7 +630,7 @@ async def test_full_sync_lays_out_everything_and_is_repeatable(db_session, nas, 
     assert {entry.name for entry in marking.iterdir() if entry.is_dir()} == {
         "Coral", "Облако", "WAGO", "29_001 Насосная",
     }
-    assert (marking / "29_001 Насосная" / f"QR_SAVTASSIST_{cabinet.id}.png").read_bytes().startswith(b"\x89PNG")
+    assert (marking / "29_001 Насосная" / "QR_SAVTASSIST_29_001.png").read_bytes().startswith(b"\x89PNG")
     assert (old_layout / "Таблички.cdr").read_bytes() == b"existing layout"
     imported = (await db_session.execute(select(Document).where(Document.title == "Подсунутый файл"))).scalars().all()
     assert len(imported) == 1 and imported[0].is_internal and cabinet.folder_name == "29_001 Насосная"
@@ -667,7 +681,7 @@ async def test_background_wrappers_do_their_part(db_session, nas, make_user, mak
     pfs.schedule_cabinet_folder(cabinet.id)
     await _run_background(nas)
     assert (root / "Фото" / "29_001 Насосная").is_dir()
-    assert (root / "_Маркировка" / "29_001 Насосная" / f"QR_SAVTASSIST_{cabinet.id}.png").is_file()
+    assert (root / "_Маркировка" / "29_001 Насосная" / "QR_SAVTASSIST_29_001.png").is_file()
 
     pfs.schedule_document_mirror(doc.id)
     await _run_background(nas)

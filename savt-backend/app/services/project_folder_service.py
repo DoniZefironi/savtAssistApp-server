@@ -1,11 +1,12 @@
 import asyncio
+import io
 import logging
 import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from uuid import uuid4
 
+from PIL import Image, PngImagePlugin
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.background import spawn
@@ -193,20 +194,59 @@ async def _ensure_cabinet_structure(root: Path, cabinet: Cabinet) -> None:
         await asyncio.to_thread((root / category / name).mkdir, parents=True, exist_ok=True)
 
     if cabinet.unique_code:
-        # Номер и отображаемое имя шкафа могут совпадать у разных записей.
-        dest = root / "_Маркировка" / name / f"QR_SAVTASSIST_{cabinet.id}.png"
-        await asyncio.to_thread(_write_qr_if_missing, dest, addition_qr_url("cabinet", cabinet.unique_code))
+        await asyncio.to_thread(_save_cabinet_qr, root / "_Маркировка" / name, cabinet)
 
 
-def _write_qr_if_missing(dest: Path, url: str) -> None:
-    if dest.is_file():
+def _save_cabinet_qr(directory: Path, cabinet: Cabinet) -> None:
+    number = sanitize_folder_name(cabinet.object_number or "ШУ")
+    owner = str(cabinet.id)
+    dest = directory / f"QR_SAVTASSIST_{number}.png"
+    fallback = directory / f"QR_SAVTASSIST_{number}_{owner}.png"
+    legacy = directory / f"QR_SAVTASSIST_{owner}.png"
+    owner_key = "savt_cabinet_id"
+    image = None
+
+    for path in (dest, fallback):
+        try:
+            with Image.open(path) as existing:
+                if existing.info.get(owner_key) == owner:
+                    break
+                if path == legacy:
+                    image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
+                    if path.read_bytes() == image:
+                        return
+            continue
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            continue
+
+        if image is None:
+            image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text(owner_key, owner)
+        with Image.open(io.BytesIO(image)) as qr, io.BytesIO() as output:
+            qr.save(output, format="PNG", pnginfo=metadata)
+            try:
+                file = path.open("xb")
+            except FileExistsError:
+                continue
+            try:
+                with file:
+                    file.write(output.getvalue())
+            except OSError:
+                path.unlink(missing_ok=True)
+                raise
+        break
+    else:
+        logger.warning("Не удалось сохранить QR для ШУ %s: имена файлов заняты", cabinet.id)
         return
-    temp = dest.with_name(f".{dest.name}.{uuid4().hex}.tmp")
-    try:
-        temp.write_bytes(generate_qr(url))
-        temp.replace(dest)
-    finally:
-        temp.unlink(missing_ok=True)
+
+    if legacy not in (dest, fallback) and legacy.is_file():
+        if image is None:
+            image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
+        if legacy.read_bytes() == image:
+            legacy.unlink(missing_ok=True)
 
 
 async def mirror_document_to_nas(dest_dir: Path, document: Document) -> None:
