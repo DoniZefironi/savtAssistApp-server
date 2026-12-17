@@ -113,7 +113,7 @@ async def test_creating_a_project_folder_lays_out_the_template_and_qr(db_session
     root = nas.root / "!2026" / "100 Космос"
     for sub in pfs.TEMPLATE_SUBFOLDERS:
         assert (root / sub).is_dir()
-    assert (root / "_Маркировка" / "QR_SAVTASSIST.png").read_bytes().startswith(b"\x89PNG")
+    assert (root / "_Маркировка" / "QR_SAVTASSIST_26_100.png").read_bytes().startswith(b"\x89PNG")
 
 
 async def test_nothing_is_created_without_a_configured_root(db_session, nas, make_project, monkeypatch):
@@ -144,7 +144,7 @@ async def test_create_only_still_creates_the_folder_of_a_new_project(db_session,
     root = nas.root / "!2026" / "100 Космос"
     for sub in pfs.TEMPLATE_SUBFOLDERS:
         assert (root / sub).is_dir()
-    assert (root / "_Маркировка" / "QR_SAVTASSIST.png").is_file()
+    assert (root / "_Маркировка" / "QR_SAVTASSIST_26_100.png").is_file()
     assert project.folder_managed is True
 
 
@@ -179,15 +179,32 @@ async def test_create_only_syncs_only_the_projects_it_created(db_session, nas, m
     assert theirs.folder_managed is False and list(working.iterdir()) == []
 
 
-async def test_a_legacy_qr_file_is_renamed_not_duplicated(db_session, nas, make_project):
+@pytest.mark.parametrize("old_name", ["QR_SAVTASSIST.png", "QR.png"])
+async def test_a_legacy_qr_file_is_renamed_not_duplicated(db_session, nas, make_project, old_name):
     project = await make_project(name="26_100 Космос", production_number="26_100", unique_code="code-1")
     await pfs.create_project_folder_structure(project, ProjectRepository(db_session))
     marking = nas.root / "!2026" / "100 Космос" / "_Маркировка"
-    (marking / "QR_SAVTASSIST.png").rename(marking / "QR.png")
+    current = marking / "QR_SAVTASSIST_26_100.png"
+    original = current.read_bytes()
+    current.rename(marking / old_name)
 
     await pfs.sync_project_folder(db_session, project)
 
-    assert sorted(p.name for p in marking.glob("*.png")) == ["QR_SAVTASSIST.png"]
+    assert list(marking.glob("*.png")) == [current]
+    assert current.read_bytes() == original
+
+
+async def test_unrelated_legacy_qr_is_preserved(db_session, nas, make_project):
+    project = await make_project(name="26_100 Космос", production_number="26_100")
+    marking = nas.root / "!2026" / "100 Космос" / "_Маркировка"
+    marking.mkdir(parents=True)
+    old = marking / "QR.png"
+    old.write_bytes(PNG)
+
+    await pfs.sync_project_folder(db_session, project)
+
+    assert old.read_bytes() == PNG
+    assert (marking / "QR_SAVTASSIST_26_100.png").is_file()
 
 
 async def test_create_only_leaves_an_existing_folder_untouched(db_session, nas, make_project, monkeypatch):
@@ -626,7 +643,7 @@ async def test_full_sync_lays_out_everything_and_is_repeatable(db_session, nas, 
     assert (root / "Фото" / "001 Общий вид.png").exists() and (root / "Фото" / "29_001 Насосная" / "001 Шкаф.png").exists()
     assert "Вопрос по проекту" in (root / "Переписка" / "Чат проекта — Клиент.txt").read_text(encoding="utf-8")
     assert "Вопрос по шкафу" in (root / "Переписка" / "29_001 Насосная" / "Чат ШУ — Клиент.txt").read_text(encoding="utf-8")
-    assert (root / "_Маркировка" / "QR_SAVTASSIST.png").exists() and project.folder_name == "100 Космос" and project.folder_synced_at
+    assert (root / "_Маркировка" / "QR_SAVTASSIST_26_100.png").exists() and project.folder_name == "100 Космос" and project.folder_synced_at
     assert {entry.name for entry in marking.iterdir() if entry.is_dir()} == {
         "Coral", "Облако", "WAGO", "29_001 Насосная",
     }
@@ -673,7 +690,7 @@ async def test_background_wrappers_do_their_part(db_session, nas, make_user, mak
     pfs.schedule_folder_creation(project.id)
     pfs.schedule_folder_creation(999999)
     await _run_background(nas)
-    assert (root / "_Маркировка" / "QR_SAVTASSIST.png").exists()
+    assert (root / "_Маркировка" / "QR_SAVTASSIST_26_100.png").exists()
     assert {entry.name for entry in (root / "_Маркировка").iterdir() if entry.is_dir()} == {
         "Coral", "Облако", "Wago",
     }

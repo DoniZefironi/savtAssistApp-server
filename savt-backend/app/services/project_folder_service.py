@@ -52,8 +52,7 @@ _CHAT_TITLES = {
     "support": "Чат поддержки",
 }
 
-# Имя говорит людям в папке, откуда файл. QR.png — прежнее имя того же файла: при сверке
-# он переименовывается, а не дублируется
+# Прежние имена QR проекта. Без производственного номера оставляем общее имя.
 _QR_FILENAME = "QR_SAVTASSIST.png"
 _LEGACY_QR_FILENAME = "QR.png"
 _INVALID_CHARS_RE = re.compile(r'[\\/:*?"<>|]')
@@ -227,16 +226,8 @@ def _save_cabinet_qr(directory: Path, cabinet: Cabinet) -> None:
         metadata.add_text(owner_key, owner)
         with Image.open(io.BytesIO(image)) as qr, io.BytesIO() as output:
             qr.save(output, format="PNG", pnginfo=metadata)
-            try:
-                file = path.open("xb")
-            except FileExistsError:
+            if not _write_new_qr_file(path, output.getvalue()):
                 continue
-            try:
-                with file:
-                    file.write(output.getvalue())
-            except OSError:
-                path.unlink(missing_ok=True)
-                raise
         break
     else:
         logger.warning("Не удалось сохранить QR для ШУ %s: имена файлов заняты", cabinet.id)
@@ -247,6 +238,20 @@ def _save_cabinet_qr(directory: Path, cabinet: Cabinet) -> None:
             image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
         if legacy.read_bytes() == image:
             legacy.unlink(missing_ok=True)
+
+
+def _write_new_qr_file(path: Path, image: bytes) -> bool:
+    try:
+        file = path.open("xb")
+    except FileExistsError:
+        return False
+    try:
+        with file:
+            file.write(image)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+    return True
 
 
 async def mirror_document_to_nas(dest_dir: Path, document: Document) -> None:
@@ -266,13 +271,34 @@ async def remove_document_from_nas(dest_dir: Path, title: str, file_url: str | N
 
 
 async def write_project_qr(root: Path, project: Project) -> None:
-    """Кладёт QR-код проекта (та же публичная страница, что и в приложении,
-    см. app/routers/qr.py) картинкой в _Маркировка — печатается и клеится на
-    объект физически, поэтому сканируется обычно обычной камерой телефона,
-    не из самого приложения — отсюда https, а не кастомная схема savt://."""
-    image_bytes = generate_qr(addition_qr_url("project", project.unique_code))
-    dest = root / "_Маркировка" / _QR_FILENAME
-    await asyncio.to_thread(dest.write_bytes, image_bytes)
+    """Сохраняет QR добавления проекта под его производственным номером."""
+    directory = root / "_Маркировка"
+    number = (project.production_number or "").strip()
+    filename = f"QR_SAVTASSIST_{sanitize_folder_name(number)}.png" if number else _QR_FILENAME
+    dest = directory / filename
+    url = addition_qr_url("project", project.unique_code)
+
+    def save() -> None:
+        if dest.is_file():
+            return
+        image = generate_qr(url)
+        for name in (_QR_FILENAME, _LEGACY_QR_FILENAME):
+            old_path = directory / name
+            if old_path == dest:
+                continue
+            try:
+                with old_path.open("rb") as old_file:
+                    same_qr = old_file.read(len(image) + 1) == image
+                if same_qr:
+                    old_path.rename(dest)
+                    return
+            except (FileNotFoundError, IsADirectoryError):
+                continue
+            except FileExistsError:
+                return
+        _write_new_qr_file(dest, image)
+
+    await asyncio.to_thread(save)
 
 
 async def create_project_folder_structure(project: Project, project_repo: ProjectRepository) -> None:
@@ -391,13 +417,7 @@ async def sync_project_folder(session: AsyncSession, project: Project) -> None:
     project.folder_name = new_name
     await _ensure_structure(root)
 
-    qr_path = root / "_Маркировка" / _QR_FILENAME
-    legacy_qr_path = root / "_Маркировка" / _LEGACY_QR_FILENAME
-    if not await asyncio.to_thread(qr_path.exists):
-        if await asyncio.to_thread(legacy_qr_path.is_file):
-            await asyncio.to_thread(legacy_qr_path.rename, qr_path)
-        else:
-            await write_project_qr(root, project)
+    await write_project_qr(root, project)
 
     doc_repo = DocumentRepository(session)
 

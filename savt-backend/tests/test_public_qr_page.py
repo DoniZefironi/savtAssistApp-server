@@ -148,8 +148,9 @@ async def test_nas_project_qr_encodes_public_url(make_project, monkeypatch, tmp_
     monkeypatch.setattr(project_folder_service, "generate_qr", lambda data: captured.append(data) or b"png")
     monkeypatch.setattr(settings, "public_base_url", "https://qr.example/")
     (tmp_path / "_Маркировка").mkdir()
-    project = await make_project(unique_code="qr-nas-1")
+    project = await make_project(unique_code="qr-nas-1", production_number=None)
 
     await project_folder_service.write_project_qr(tmp_path, project)
 
     assert captured == ["https://qr.example/add/project/qr-nas-1"]
+    assert (tmp_path / "_Маркировка" / "QR_SAVTASSIST.png").read_bytes() == b"png"
