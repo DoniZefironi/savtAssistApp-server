@@ -79,7 +79,7 @@ def _searchable(text: str) -> str:
 _HYPHEN_BREAK = re.compile(r"(?<=[а-яa-z])-\s+(?=[а-яa-z])")
 _DIGIT_LETTER_BOUNDARY = re.compile(r"(?<=\d)(?=[а-яa-z])|(?<=[а-яa-z])(?=\d)")
 _UNIT_CELSIUS = re.compile(r"(?<=\d)\s*°?\s*[сc]\b")
-_ELLIPSIS_SPLIT = re.compile(r"\s*(?:\.{2,}|…)\s*")
+_EVIDENCE_SEGMENT_SPLIT = re.compile(r"\s*(?:\.{2,}|…|[;!?]+|\.\s+|\n+)\s*")
 _NON_WORD = re.compile(r"[^\w]+")
 _ABBREV_DOT = re.compile(
     r"\b(?:т\.?\s*е|т\.?\s*д|т\.?\s*п|и\s+т\.?\s*д|и\s+т\.?\s*п"
@@ -103,12 +103,13 @@ def _evidence_matches(evidence: str, source_body: str) -> bool:
     needle = _evidence_words(evidence)
     if len(needle) >= 8 and needle in haystack:
         return True
-    # Модель иногда объединяет два фрагмента одного чанка через «...».
-    parts = [part for part in _ELLIPSIS_SPLIT.split(evidence.strip()) if part]
+    # Модель часто цитирует 2+ предложения/пункта из PDF (опуская нумерацию или объединяя через «...»).
+    sanitized = _ABBREV_DOT.sub(lambda m: m[0].replace(".", ""), evidence.strip())
+    parts = [part for part in _EVIDENCE_SEGMENT_SPLIT.split(sanitized) if part]
     if len(parts) > 1:
         normalized_parts = [_evidence_words(part) for part in parts]
-        significant = [part for part in normalized_parts if len(part) >= 6]
-        if significant and all(part in haystack for part in significant):
+        significant = [part for part in normalized_parts if len(part) >= 8]
+        if len(significant) >= 2 and all(part in haystack for part in significant):
             return True
     return False
 
@@ -353,6 +354,18 @@ async def _generate_grounded_answer(
         (item for item in materials if _evidence_matches(grounded.evidence, item.text.partition("\n")[2])),
         None,
     )
+    if source is None:
+        # Цитата могла захватить два фрагмента из разных чанков одного документа.
+        by_doc: dict[int, list[_VoiceMaterial]] = {}
+        for item in materials:
+            if item.document_id is not None:
+                by_doc.setdefault(item.document_id, []).append(item)
+        for group in by_doc.values():
+            if len(group) > 1:
+                combined = "\n".join(item.text.partition("\n")[2] for item in group)
+                if _evidence_matches(grounded.evidence, combined):
+                    source = group[0]
+                    break
     if source is None:
         logger.info("telephony answer rejected reason=evidence_not_found")
         return needs_operator
