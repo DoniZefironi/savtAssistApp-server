@@ -17,7 +17,7 @@ class DocumentOut(BaseModel):
     mime_type: str
     requires_approval: bool
     is_internal: bool = False
-    allow_telephony_answers: bool = False
+    allow_telephony_answers: bool = True
     version: int
     tags: list[TagOut] = []
     created_at: datetime

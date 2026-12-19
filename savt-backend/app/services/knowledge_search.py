@@ -230,7 +230,10 @@ def telephony_document_query(
             Embedding.source_type == "document",
             Embedding.index_model == settings.knowledge_index,
             column.is_not(None),
-            Embedding.meta["file_url"].astext == Document.file_url,
+            or_(
+                Embedding.meta["file_url"].astext.is_(None),
+                Embedding.meta["file_url"].astext == Document.file_url,
+            ),
             Embedding.meta["extraction_failed"].as_boolean().is_(False),
             Document.allow_telephony_answers.is_(True),
             Document.is_internal.is_(False),

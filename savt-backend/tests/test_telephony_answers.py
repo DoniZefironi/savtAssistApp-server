@@ -118,7 +118,7 @@ async def test_confirmed_telephony_object_documents(
     project_text = expected if kind == "project" else "Материал проекта вне области отдельного ШУ."
     other_docs = [
         await make_document(cabinet_id=other_cabinet.id, allow_telephony_answers=True),
-        await make_document(cabinet_id=cabinet.id),
+        await make_document(cabinet_id=cabinet.id, allow_telephony_answers=False),
         await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True, requires_approval=True),
         await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True),
         await make_document(cabinet_id=cabinet.id, allow_telephony_answers=True),
@@ -599,3 +599,15 @@ async def test_confirmed_project_number_in_question_does_not_block_project_docum
 
     assert response.status_code == 200
     assert response.json() == {"status": "answered", "answer": answer}
+
+
+def test_evidence_matches_handles_pdf_temperature_units_and_ellipsis():
+    from app.services.telephony_service import _evidence_matches
+
+    pdf_chunk = (
+        "Температура окружающего воздуха – от 0С до +40С; относительная влажность 45-95 %. "
+        "Условия хранения соответствуют группе 1 (Л) по ГОСТ 15150."
+    )
+    assert _evidence_matches("температура окружающего воздуха от 0 °C до +40 °C", pdf_chunk)
+    assert _evidence_matches("от 0 °С до +40 °С ... группе 1 (Л) по ГОСТ 15150", pdf_chunk)
+    assert not _evidence_matches("температура хранения от -20 °C до +60 °C", pdf_chunk)

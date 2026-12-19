@@ -59,7 +59,7 @@ class AdminDocumentService:
         actor_id: int = 0,
         actor_role: str = "admin",
         *,
-        allow_telephony_answers: bool = False,
+        allow_telephony_answers: bool = True,
     ) -> DocumentOut:
         info = await save_attachment_with_meta(file)
         doc = await self.doc_repo.create(

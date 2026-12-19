@@ -77,6 +77,9 @@ def _searchable(text: str) -> str:
 
 
 _HYPHEN_BREAK = re.compile(r"(?<=[а-яa-z])-\s+(?=[а-яa-z])")
+_DIGIT_LETTER_BOUNDARY = re.compile(r"(?<=\d)(?=[а-яa-z])|(?<=[а-яa-z])(?=\d)")
+_UNIT_CELSIUS = re.compile(r"(?<=\d)\s*°?\s*[сc]\b")
+_ELLIPSIS_SPLIT = re.compile(r"\s*(?:\.{2,}|…)\s*")
 _NON_WORD = re.compile(r"[^\w]+")
 _ABBREV_DOT = re.compile(
     r"\b(?:т\.?\s*е|т\.?\s*д|т\.?\s*п|и\s+т\.?\s*д|и\s+т\.?\s*п"
@@ -88,14 +91,26 @@ _ABBREV_DOT = re.compile(
 def _evidence_words(text: str) -> str:
     cleaned = text.casefold().replace("ё", "е").replace("\u00ad", "")
     cleaned = _HYPHEN_BREAK.sub("", cleaned)
+    cleaned = _UNIT_CELSIUS.sub(" c", cleaned)
+    cleaned = _DIGIT_LETTER_BOUNDARY.sub(" ", cleaned)
     return _NON_WORD.sub(" ", cleaned).strip()
 
 
 def _evidence_matches(evidence: str, source_body: str) -> bool:
     if _searchable(evidence) in _searchable(source_body):
         return True
+    haystack = _evidence_words(source_body)
     needle = _evidence_words(evidence)
-    return len(needle) >= 8 and needle in _evidence_words(source_body)
+    if len(needle) >= 8 and needle in haystack:
+        return True
+    # Модель иногда объединяет два фрагмента одного чанка через «...».
+    parts = [part for part in _ELLIPSIS_SPLIT.split(evidence.strip()) if part]
+    if len(parts) > 1:
+        normalized_parts = [_evidence_words(part) for part in parts]
+        significant = [part for part in normalized_parts if len(part) >= 6]
+        if significant and all(part in haystack for part in significant):
+            return True
+    return False
 
 
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?…])\s+")
