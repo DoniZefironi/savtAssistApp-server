@@ -117,7 +117,7 @@ async def transcribe_voice(
 ) -> str:
     """Распознаёт голосовое сообщение через Yandex SpeechKit v1.
     Для format="lpcm" обязателен sample_rate_hertz (8000/16000/48000)."""
-    if settings.ai_provider == "aiai":
+    if settings.effective_stt_provider == "aiai":
         return await aiai_service.transcribe(_get_client(), audio_bytes, format, sample_rate_hertz)
     if not settings.yandex_folder_id or not settings.yandex_api_key:
         raise RuntimeError("Yandex API не настроен")
@@ -161,7 +161,7 @@ async def transcribe_voice_long(
     """Распознаёт длинное голосовое (>1 МБ) через Yandex SpeechKit v2 longRunningRecognize.
     Файл временно загружается в Object Storage, доступ для Yandex даётся через presigned URL
     (бакет остаётся приватным), после распознавания файл удаляется."""
-    if settings.ai_provider == "aiai":
+    if settings.effective_stt_provider == "aiai":
         return await aiai_service.transcribe(_get_client(), audio_bytes, format, sample_rate_hertz)
     if not settings.yandex_storage_bucket or not settings.yandex_storage_access_key_id:
         raise RuntimeError("Yandex Object Storage не настроен")

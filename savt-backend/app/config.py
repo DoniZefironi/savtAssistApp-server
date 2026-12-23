@@ -71,6 +71,7 @@ class Settings(BaseSettings):
 
     ai_provider: Literal["yandex", "aiai"] = "yandex"
     embedding_provider: Literal["yandex", "aiai", "local"] | None = None
+    stt_provider: Literal["yandex", "aiai"] | None = None
     local_e5_model_dir: str = "/code/models/multilingual-e5-small"
     local_e5_threads: int = 2
     aiai_api_key: SecretStr = SecretStr("")
@@ -82,6 +83,10 @@ class Settings(BaseSettings):
     @property
     def effective_embedding_provider(self) -> str:
         return self.embedding_provider or self.ai_provider
+
+    @property
+    def effective_stt_provider(self) -> str:
+        return self.stt_provider or self.ai_provider
 
     @property
     def knowledge_index(self) -> str:

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import io
+import ipaddress
 import math
 import wave
 
@@ -8,6 +9,17 @@ import httpx
 
 from app.config import settings
 from app.models.embedding import EMBEDDING_DIM
+
+
+def _is_local_host(host: str) -> bool:
+    normalized = host.strip("[]").lower()
+    if normalized == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
 
 
 async def _post(client: httpx.AsyncClient, path: str, **kwargs) -> dict:
@@ -18,8 +30,13 @@ async def _post(client: httpx.AsyncClient, path: str, **kwargs) -> dict:
         url = httpx.URL(settings.aiai_base_url)
     except httpx.InvalidURL:
         raise RuntimeError("Некорректный AIAI_BASE_URL") from None
-    if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
-        raise RuntimeError("Для AIAI_BASE_URL нужен HTTPS-адрес API без параметров")
+    valid_scheme = url.scheme == "https" or (
+        url.scheme == "http" and bool(url.host) and _is_local_host(url.host)
+    )
+    if not valid_scheme or not url.host or url.userinfo or url.query or url.fragment:
+        raise RuntimeError(
+            "Для AIAI_BASE_URL нужен HTTPS-адрес (или HTTP для локальной сети) без параметров"
+        )
     try:
         response = await client.post(
             f"{str(url).rstrip('/')}/{path}", headers={"Authorization": f"Bearer {key}"}, **kwargs,

@@ -53,3 +53,25 @@ async def test_aiai_completes_answers_and_recognizes_long_audio_without_storage(
         messages = [{"role": "user", "text": "Вопрос"}]
         assert await yandex_service.complete("Инструкция", messages) == "Ответ"
         assert await yandex_service.transcribe_voice_long(b"synthetic audio") == "Голосовая реплика"
+
+
+@pytest.mark.asyncio
+async def test_aiai_allows_private_lan_http_and_rejects_public_http(monkeypatch):
+    def respond(request):
+        assert str(request.url) == "http://10.1.0.93:8090/v1/chat/completions"
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop", "message": {"content": "Локальный ответ"},
+        }]})
+
+    monkeypatch.setattr(settings, "ai_provider", "aiai")
+    monkeypatch.setattr(settings, "aiai_api_key", SecretStr("local-key"))
+    monkeypatch.setattr(settings, "aiai_base_url", "http://10.1.0.93:8090/v1")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(yandex_service, "_get_client", lambda: client)
+        assert await yandex_service.complete("Инструкция", [{"role": "user", "text": "Тест"}]) == "Локальный ответ"
+
+    monkeypatch.setattr(settings, "aiai_base_url", "http://api.aiai.by/v1")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(yandex_service, "_get_client", lambda: client)
+        with pytest.raises(RuntimeError, match="HTTPS"):
+            await yandex_service.complete("Инструкция", [{"role": "user", "text": "Тест"}])
