@@ -2,6 +2,8 @@ import asyncio
 import json
 import time
 
+from collections.abc import Awaitable, Callable
+
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -18,6 +20,7 @@ from app.core.stream_tickets import (
     issue_ticket,
 )
 from app.models.user import User
+from app.services import typing_service
 from app.services.chat_service import check_chat_access, is_bot_thinking
 
 router = APIRouter(prefix="/operator/events", tags=["operator: realtime"])
@@ -65,7 +68,12 @@ def _format_event(event: dict) -> str:
 
 
 async def _sse_stream(
-    request: Request, channel: str, user_id: int, *, initial_events: list[dict] | None = None,
+    request: Request,
+    channel: str,
+    user_id: int,
+    *,
+    initial_events: list[dict] | None = None,
+    on_disconnect: Callable[[], Awaitable[None]] | None = None,
 ):
     queue = await event_bus.subscribe(channel)
     last_check = time.monotonic()
@@ -88,6 +96,8 @@ async def _sse_stream(
                 yield ": ping\n\n"
     finally:
         await event_bus.unsubscribe(channel, queue)
+        if on_disconnect is not None:
+            await on_disconnect()
 
 
 # Список чатов оператора — замена поллинга GET /operator/chats
@@ -110,12 +120,27 @@ async def stream_chat(request: Request, chat_id: int, ticket: str = Query(...)):
     # см. ChatService._get_chat_or_403.
     if not await check_chat_access(chat_id, user_id):
         raise PermissionDeniedError("Нет доступа к этому чату")
-    initial = (
-        [{"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}}]
-        if is_bot_thinking(chat_id) else None
-    )
+    initial: list[dict] = []
+    if is_bot_thinking(chat_id):
+        initial.append({"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}})
+        initial.append({
+            "type": "chat.typing",
+            "chat_id": chat_id,
+            "data": {"active": True, "user_id": None, "sender_name": "Ася", "sender_role": "bot"},
+        })
+    initial.extend(typing_service.active_typing_events(chat_id, exclude_user_id=user_id))
+
+    async def _on_disconnect() -> None:
+        await typing_service.clear_typing(chat_id, user_id)
+
     return StreamingResponse(
-        _sse_stream(request, f"chat:{chat_id}", user_id, initial_events=initial),
+        _sse_stream(
+            request,
+            f"chat:{chat_id}",
+            user_id,
+            initial_events=initial or None,
+            on_disconnect=_on_disconnect,
+        ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )

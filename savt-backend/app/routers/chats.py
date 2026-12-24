@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, get_session
 from app.models.user import User
-from app.schemas.chat import ChatAttachmentOut, ChatListOut, ChatOut, ChatSettingsIn, ChatSettingsOut, MessageBulkDeleteIn, MessageBulkDeleteOut, MessageCreateIn, MessageOut, WallpaperIn
+from app.schemas.chat import ChatAttachmentOut, ChatListOut, ChatOut, ChatSettingsIn, ChatSettingsOut, MessageBulkDeleteIn, MessageBulkDeleteOut, MessageCreateIn, MessageOut, TypingIn, WallpaperIn
 from app.services.chat_service import ChatService
 
 router = APIRouter(tags=["chats"])
@@ -89,6 +89,17 @@ async def mark_read(
     session: AsyncSession = Depends(get_session),
 ):
     await ChatService(session).mark_read(chat_id, current_user.id)
+
+
+# Индикация набора текста ("печатает...")
+@router.post("/chats/{chat_id}/typing", status_code=status.HTTP_204_NO_CONTENT)
+async def set_typing(
+    chat_id: int,
+    payload: TypingIn = Body(default_factory=TypingIn),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    await ChatService(session).set_typing(chat_id, current_user.id, payload.active)
 
 # Редактировать сообщение
 @router.patch("/chats/{chat_id}/messages/{msg_id}", response_model=MessageOut)

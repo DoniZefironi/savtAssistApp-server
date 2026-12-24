@@ -53,6 +53,7 @@ def _body(method: str, path: str, world):
         ("DELETE", "/chats/{chat_id}/messages"): {"message_ids": [world.message_id]},
         ("PATCH", "/chats/{chat_id}/wallpaper"): {"wallpaper_url": None},
         ("PATCH", "/chats/{chat_id}/settings"): {"font_size": 12},
+        ("POST", "/chats/{chat_id}/typing"): {"active": True},
         ("POST", "/documents/{doc_id}/request-access"): {"user_message": "хочу"},
     }
     return bodies.get((method, path))

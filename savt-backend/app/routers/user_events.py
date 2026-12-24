@@ -2,6 +2,8 @@ import asyncio
 import json
 import time
 
+from collections.abc import Awaitable, Callable
+
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
@@ -15,7 +17,8 @@ from app.core.stream_tickets import (
     issue_ticket,
 )
 from app.models.user import User
-from app.services.chat_service import check_chat_access, is_bot_thinking
+from app.services import typing_service
+from app.services.chat_service import check_chat_access, get_chat_typing_context, is_bot_thinking
 
 router = APIRouter(prefix="/user-events", tags=["realtime"])
 
@@ -47,7 +50,13 @@ async def _authenticate(ticket: str) -> int | None:
 
 
 async def _ws_stream(
-    websocket: WebSocket, channel: str, user_id: int, *, initial_events: list[dict] | None = None,
+    websocket: WebSocket,
+    channel: str,
+    user_id: int,
+    *,
+    initial_events: list[dict] | None = None,
+    on_text: Callable[[str], Awaitable[None]] | None = None,
+    on_disconnect: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     await websocket.accept()
     queue = await event_bus.subscribe(channel)
@@ -73,13 +82,16 @@ async def _ws_stream(
     sender_task = asyncio.create_task(_sender())
     try:
         while True:
-            # Клиент ничего присылать не обязан - нам важен только момент разрыва
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            if on_text is not None:
+                await on_text(raw)
     except WebSocketDisconnect:
         pass
     finally:
         sender_task.cancel()
         await event_bus.unsubscribe(channel, queue)
+        if on_disconnect is not None:
+            await on_disconnect()
 
 
 # Список чатов пользователя - замена поллинга GET /chats
@@ -104,11 +116,57 @@ async def ws_chat(websocket: WebSocket, chat_id: int, ticket: str):
         await websocket.close(code=4403)
         return
 
-    initial = (
-        [{"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}}]
-        if is_bot_thinking(chat_id) else None
+    initial: list[dict] = []
+    if is_bot_thinking(chat_id):
+        initial.append({"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}})
+        initial.append({
+            "type": "chat.typing",
+            "chat_id": chat_id,
+            "data": {"active": True, "user_id": None, "sender_name": "Ася", "sender_role": "bot"},
+        })
+    initial.extend(typing_service.active_typing_events(chat_id, exclude_user_id=user_id))
+
+    typing_ctx: dict | None = None
+    typing_ctx_loaded = False
+
+    async def _on_text(raw: str) -> None:
+        nonlocal typing_ctx, typing_ctx_loaded
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(payload, dict) or payload.get("type") != "typing":
+            return
+        active = bool(payload.get("active", True))
+        if not active:
+            await typing_service.clear_typing(chat_id, user_id)
+            return
+        if not typing_ctx_loaded:
+            typing_ctx = await get_chat_typing_context(chat_id, user_id)
+            typing_ctx_loaded = True
+        if typing_ctx is None or typing_ctx.get("is_archived"):
+            return
+        await typing_service.set_typing(
+            chat_id,
+            user_id,
+            typing_ctx["sender_name"],
+            typing_ctx["sender_role"],
+            active=True,
+            chat_owner_id=typing_ctx["chat_owner_id"],
+            is_notes=typing_ctx["is_notes"],
+        )
+
+    async def _on_disconnect() -> None:
+        await typing_service.clear_typing(chat_id, user_id)
+
+    await _ws_stream(
+        websocket,
+        f"chat:{chat_id}",
+        user_id,
+        initial_events=initial or None,
+        on_text=_on_text,
+        on_disconnect=_on_disconnect,
     )
-    await _ws_stream(websocket, f"chat:{chat_id}", user_id, initial_events=initial)
 
 
 # Сигнал о новых ШУ в проектах пользователя - замена поллинга GET /cabinets.

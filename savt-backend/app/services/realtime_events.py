@@ -38,8 +38,46 @@ async def publish_message_unpinned(chat_id: int, message_id: int) -> None:
     await _publish_chat_event(chat_id, "message.unpinned", {"id": message_id})
 
 
-async def publish_bot_typing(chat_id: int, active: bool) -> None:
+async def publish_chat_typing(
+    chat_id: int,
+    *,
+    active: bool,
+    user_id: int | None,
+    sender_name: str,
+    sender_role: str,
+    chat_owner_id: int | None = None,
+    is_notes: bool = False,
+) -> None:
+    envelope = {
+        "type": "chat.typing",
+        "chat_id": chat_id,
+        "data": {
+            "active": active,
+            "user_id": user_id,
+            "sender_name": sender_name,
+            "sender_role": sender_role,
+        },
+    }
+    await event_bus.publish(f"chat:{chat_id}", envelope)
+    if not is_notes:
+        await event_bus.publish("operator_chats", envelope)
+    if chat_owner_id is not None:
+        await event_bus.publish(f"user_chats:{chat_owner_id}", envelope)
+
+
+async def publish_bot_typing(chat_id: int, active: bool, *, chat_owner_id: int | None = None) -> None:
+    # Сохраняем старое событие bot.typing для обратной совместимости с текущими клиентами
+    # и дублируем в единое chat.typing (включая каналы списка чатов).
     await _publish_chat_event(chat_id, "bot.typing", {"active": active, "sender_name": "Ася"})
+    await publish_chat_typing(
+        chat_id,
+        active=active,
+        user_id=None,
+        sender_name="Ася",
+        sender_role="bot",
+        chat_owner_id=chat_owner_id,
+        is_notes=False,
+    )
 
 
 async def publish_chat_updated(chat_id: int, chat_summary: dict[str, Any]) -> None:

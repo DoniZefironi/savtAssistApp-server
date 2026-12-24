@@ -4004,9 +4004,29 @@ Yandex API» в разделе про бота). `204 No Content`.
 Глобальный канал — замена поллинга списка чатов (`chats-page.tsx`). Событие `chat.created`/`chat.updated` приходит при новом сообщении (в т.ч. от бота), новом чате, смене `bot_active`/`operator_requested`/`problem_status`.
 
 ### GET `/operator/events/chats/{chat_id}?ticket=...`
-Канал открытого чата — замена поллинга сообщений (`chat-conversation.tsx`). События: `message.created`, `message.updated`, `message.deleted`, `message.reaction_changed`, `message.pinned`, `message.unpinned`, `message.read`.
+Канал открытого чата — замена поллинга сообщений (`chat-conversation.tsx`). События: `message.created`, `message.updated`, `message.deleted`, `message.reaction_changed`, `message.pinned`, `message.unpinned`, `message.read`, `chat.typing` (и устаревшее `bot.typing` для обратной совместимости).
 
 Доступ к конкретному чату проверяется при каждом подключении (не только валидность тикета): роль перечитывается из БД, а личные заметки пользователя (`notes`) закрыты и от операторов. Нет доступа → `403`.
+
+**Индикация набора текста (`chat.typing`):** работает для всех участников чата — пользователя, оператора/админа и бота Аси. Событие приходит и в канал открытого чата (`chat:{chat_id}`), и в каналы списков чатов (`operator_chats` для не-`notes` и `user_chats:{owner_id}`):
+```json
+{
+  "type": "chat.typing",
+  "chat_id": 11,
+  "data": {
+    "active": true,
+    "user_id": 42,
+    "sender_name": "Иван Иванов",
+    "sender_role": "operator"
+  }
+}
+```
+- `sender_role`: `"user"` / `"operator"` / `"admin"` / `"superadmin"` / `"bot"` (у Аси `user_id: null`, `sender_name: "Ася"`, и параллельно шлётся прежнее `bot.typing`).
+- Клиент фильтрует собственные события по `data.user_id === currentUser.id`.
+- Отправка сигнала о наборе:
+  - Пользователь: `POST /chats/{chat_id}/typing` с телом `{"active": true}` / `{"active": false}` (`204 No Content`), либо прямо по открытому WebSocket `/user-events/chats/{chat_id}` фреймом `{"type": "typing", "active": true}`.
+  - Оператор/админ: `POST /operator/chats/{chat_id}/typing` с телом `{"active": true}` / `{"active": false}` (`204 No Content`).
+- Пока человек печатает, клиент раз в 2–3 секунды повторяет `active: true`; сервер держит TTL 6 секунд (при тишине сам присылает `active: false`), а также мгновенно сбрасывает индикацию при отправке сообщения или закрытии SSE/WS-соединения. При открытии чата сервер сразу отправляет начальный снимок всех, кто уже печатает в этот момент.
 
 `POST /chats/{chat_id}/read` (и `/operator/chats/{chat_id}/read`) публикует `message.read` при реальном изменении статуса — хотя бы одно сообщение действительно помечено прочитанным:
 ```json

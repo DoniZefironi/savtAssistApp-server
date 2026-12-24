@@ -13,6 +13,7 @@ from app.models.message import Message
 from app.repositories.chat import (
     ChatPinRepository, ChatRepository, ChatSettingsRepository, MessageRepository, PinnedChatRepository,
 )
+from app.services import typing_service
 from app.services.realtime_events import (
     publish_bot_typing,
     publish_chat_updated,
@@ -441,6 +442,7 @@ class ChatService:
         sender = await self._get_user(sender_id)
         result = await self._build_message_out(msg, sender)
 
+        await typing_service.clear_typing(chat_id, sender_id)
         await publish_message_created(chat_id, result.model_dump(mode="json"))
         await publish_chat_updated(chat_id, chat_summary_dict(chat, result.text))
 
@@ -523,6 +525,7 @@ class ChatService:
         if chat.user_id != sender_id or not chat.bot_active or chat.chat_type in ("notes", "service_request"):
             return
         chat_id = chat.id
+        chat_owner_id = chat.user_id
 
         async def _bot_reply():
             from app.database import AsyncSessionLocal
@@ -530,7 +533,7 @@ class ChatService:
             _BOT_PENDING_COUNT[chat_id] = _BOT_PENDING_COUNT.get(chat_id, 0) + 1
             lock = _BOT_CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
             try:
-                await publish_bot_typing(chat_id, True)
+                await publish_bot_typing(chat_id, True, chat_owner_id=chat_owner_id)
                 async with lock:
                     async with AsyncSessionLocal() as bot_session:
                         # Лимит проверяется до описания фото и распознавания голоса: это
@@ -550,7 +553,7 @@ class ChatService:
                     if not lock.locked():
                         _BOT_CHAT_LOCKS.pop(chat_id, None)
                     try:
-                        await publish_bot_typing(chat_id, False)
+                        await publish_bot_typing(chat_id, False, chat_owner_id=chat_owner_id)
                     except Exception:
                         logger.exception("Failed to publish bot.typing=false for chat %s", chat_id)
                 else:
@@ -885,6 +888,50 @@ class ChatService:
             ))
         return make_page(items, total, page, size)
 
+    async def set_typing(self, chat_id: int, user_id: int, active: bool) -> None:
+        chat = await self._get_chat_or_403(chat_id, user_id)
+        if not active:
+            await typing_service.clear_typing(chat_id, user_id)
+            return
+        if chat.archived_at is not None:
+            raise PermissionDeniedError("Чат архивирован, отправка сообщений недоступна")
+        sender_name, sender_role = await self._resolve_typing_identity(user_id)
+        await typing_service.set_typing(
+            chat_id,
+            user_id,
+            sender_name,
+            sender_role,
+            active=True,
+            chat_owner_id=chat.user_id,
+            is_notes=(chat.chat_type == "notes"),
+        )
+
+    async def _resolve_typing_identity(self, user_id: int) -> tuple[str, str]:
+        from app.core.constants import STAFF_ROLE_NAMES
+        from app.models.role import Role
+
+        user = await self._get_user(user_id)
+        role = await self.session.get(Role, user.role_id) if user else None
+        role_name = role.name if role else "user"
+        full_name = (user.full_name or "").strip() if user else ""
+        if not full_name:
+            full_name = "Оператор" if role_name in STAFF_ROLE_NAMES else "Пользователь"
+        return full_name, role_name
+
+    async def get_typing_context(self, chat_id: int, user_id: int) -> dict | None:
+        try:
+            chat = await self._get_chat_or_403(chat_id, user_id)
+        except (NotFoundError, PermissionDeniedError):
+            return None
+        sender_name, sender_role = await self._resolve_typing_identity(user_id)
+        return {
+            "sender_name": sender_name,
+            "sender_role": sender_role,
+            "chat_owner_id": chat.user_id,
+            "is_notes": chat.chat_type == "notes",
+            "is_archived": chat.archived_at is not None,
+        }
+
     # Публичная обёртка над _get_chat_or_403 — для мест, которым нужен просто
     # bool, а не исключение (например, авторизация WS-подключения к чату)
     async def has_access(self, chat_id: int, user_id: int) -> bool:
@@ -943,6 +990,12 @@ async def check_chat_access(chat_id: int, user_id: int) -> bool:
     from app.database import AsyncSessionLocal
     async with AsyncSessionLocal() as session:
         return await ChatService(session).has_access(chat_id, user_id)
+
+
+async def get_chat_typing_context(chat_id: int, user_id: int) -> dict | None:
+    from app.database import AsyncSessionLocal
+    async with AsyncSessionLocal() as session:
+        return await ChatService(session).get_typing_context(chat_id, user_id)
 
 
 def chat_summary_dict(chat: Chat, last_text: str | None = None, user_name: str | None = None) -> dict:

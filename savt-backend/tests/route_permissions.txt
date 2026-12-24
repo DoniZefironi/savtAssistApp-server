@@ -186,6 +186,7 @@ POST   /chats/{chat_id}/read  authenticated
 DELETE /chats/{chat_id}/settings  authenticated
 GET    /chats/{chat_id}/settings  authenticated
 PATCH  /chats/{chat_id}/settings  authenticated
+POST   /chats/{chat_id}/typing  authenticated
 PATCH  /chats/{chat_id}/wallpaper  authenticated
 POST   /device-tokens  authenticated
 DELETE /device-tokens/{token}  authenticated
@@ -233,6 +234,7 @@ DELETE /operator/chats/{chat_id}/settings  operator
 GET    /operator/chats/{chat_id}/settings  operator
 PATCH  /operator/chats/{chat_id}/settings  operator
 POST   /operator/chats/{chat_id}/take  operator
+POST   /operator/chats/{chat_id}/typing  operator
 GET    /operator/events/cabinets/{cabinet_id}/telemetry  public
 GET    /operator/events/chats  public
 GET    /operator/events/chats/{chat_id}  public

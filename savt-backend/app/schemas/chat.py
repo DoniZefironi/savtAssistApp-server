@@ -233,3 +233,7 @@ class ChatSettingsOut(BaseModel):
     wallpaper_id: str | None
 
     model_config = {"from_attributes": True}
+
+
+class TypingIn(BaseModel):
+    active: bool = True

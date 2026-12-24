@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import RoleName
 from app.core.dependencies import get_session, require_role
 from app.models.user import User
-from app.schemas.chat import ChatAttachmentOut, ChatListOut, ChatSettingsIn, ChatSettingsOut, MessageCreateIn, MessageOut, MessageSearchOut
+from app.schemas.chat import ChatAttachmentOut, ChatListOut, ChatSettingsIn, ChatSettingsOut, MessageCreateIn, MessageOut, MessageSearchOut, TypingIn
 from app.schemas.pagination import PageOut
 from app.services.chat_service import ChatService
 
@@ -134,6 +134,17 @@ async def send_message(
     session: AsyncSession = Depends(get_session),
 ):
     return await ChatService(session).send_message(chat_id, operator.id, payload)
+
+
+# Индикация набора текста ("печатает...") от оператора/админа
+@router.post("/chats/{chat_id}/typing", status_code=status.HTTP_204_NO_CONTENT)
+async def set_typing(
+    chat_id: int,
+    payload: TypingIn = Body(default_factory=TypingIn),
+    operator: User = Depends(require_role(RoleName.OPERATOR, RoleName.ADMIN)),
+    session: AsyncSession = Depends(get_session),
+):
+    await ChatService(session).set_typing(chat_id, operator.id, payload.active)
 
 
 # Взять чат
