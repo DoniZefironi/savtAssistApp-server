@@ -85,9 +85,30 @@ async def _completion(client: httpx.AsyncClient, messages: list[dict], max_token
     return text
 
 
+def _normalize_chat_messages(prompt: str, messages: list[dict]) -> list[dict]:
+    """Приводит историю к строгому чередованию user/assistant/user/... после system.
+    Нужно для моделей со строгим chat-template (например, Gemma 3 в llama.cpp):
+    подряд идущие сообщения одной роли склеиваются, а ведущие сообщения assistant
+    (из обрезанного окна истории или автоприветствия) отбрасываются."""
+    chat: list[dict] = [{"role": "system", "content": prompt}] if prompt else []
+    turns: list[dict] = []
+    for msg in messages:
+        text = str(msg.get("text") or "").strip()
+        if not text:
+            continue
+        role = "assistant" if msg.get("role") == "assistant" else "user"
+        if not turns and role == "assistant":
+            continue
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] = f"{turns[-1]['content']}\n\n{text}"
+        else:
+            turns.append({"role": role, "content": text})
+    chat.extend(turns)
+    return chat
+
+
 async def complete(client: httpx.AsyncClient, prompt: str, messages: list[dict]) -> str:
-    chat = [{"role": "system", "content": prompt}]
-    chat.extend({"role": msg["role"], "content": msg["text"]} for msg in messages)
+    chat = _normalize_chat_messages(prompt, messages)
     return await _completion(client, chat, 2000)
 
 

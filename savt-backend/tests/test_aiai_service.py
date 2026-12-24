@@ -75,3 +75,36 @@ async def test_aiai_allows_private_lan_http_and_rejects_public_http(monkeypatch)
         monkeypatch.setattr(yandex_service, "_get_client", lambda: client)
         with pytest.raises(RuntimeError, match="HTTPS"):
             await yandex_service.complete("Инструкция", [{"role": "user", "text": "Тест"}])
+
+
+@pytest.mark.asyncio
+async def test_aiai_complete_normalizes_alternating_roles_for_strict_templates(monkeypatch):
+    sent_messages = []
+
+    def respond(request):
+        sent_messages.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop", "message": {"content": "Ок"},
+        }]})
+
+    monkeypatch.setattr(settings, "ai_provider", "aiai")
+    monkeypatch.setattr(settings, "aiai_api_key", SecretStr("local-key"))
+    monkeypatch.setattr(settings, "aiai_base_url", "http://10.1.0.93:8090/v1")
+    history = [
+        {"role": "assistant", "text": "Здравствуйте!"},
+        {"role": "user", "text": "Первый вопрос"},
+        {"role": "user", "text": "Уточнение"},
+        {"role": "assistant", "text": "Ответ 1"},
+        {"role": "assistant", "text": "Ответ 2"},
+        {"role": "user", "text": "Итоговый вопрос"},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(yandex_service, "_get_client", lambda: client)
+        assert await yandex_service.complete("Промпт", history) == "Ок"
+
+    assert sent_messages == [[
+        {"role": "system", "content": "Промпт"},
+        {"role": "user", "content": "Первый вопрос\n\nУточнение"},
+        {"role": "assistant", "content": "Ответ 1\n\nОтвет 2"},
+        {"role": "user", "content": "Итоговый вопрос"},
+    ]]

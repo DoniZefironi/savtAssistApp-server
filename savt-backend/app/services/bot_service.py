@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -15,6 +16,7 @@ from app.services.knowledge_search import general_knowledge_query, knowledge_dis
 from app.services.realtime_events import publish_chat_updated, publish_message_created
 
 _BOT_NAME = "Ася"
+logger = logging.getLogger(__name__)
 
 # Модель отвечает им, когда вопрос понятен, но ответа в контексте нет (см. системный
 # промпт). Пользователю уходит не он, а готовая фраза с предложением оператора
@@ -1019,6 +1021,7 @@ async def handle_message(
     try:
         answer = await _generate_answer(session, chat, bot_user_id, user_text)
     except Exception:
+        logger.exception("Ошибка генерации ответа бота в чате #%s", chat.id)
         # Любой сбой Yandex API: ключ невалиден, закончились деньги, сеть
         # недоступна и т.п. — не пытаемся угадать причину, запускаем пошаговый
         # опрос вместо тишины/дежурной фразы (см. _start_bot_down_intake) —
