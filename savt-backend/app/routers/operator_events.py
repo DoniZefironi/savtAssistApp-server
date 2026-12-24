@@ -18,7 +18,7 @@ from app.core.stream_tickets import (
     issue_ticket,
 )
 from app.models.user import User
-from app.services.chat_service import check_chat_access
+from app.services.chat_service import check_chat_access, is_bot_thinking
 
 router = APIRouter(prefix="/operator/events", tags=["operator: realtime"])
 
@@ -64,11 +64,15 @@ def _format_event(event: dict) -> str:
     return f"event: {event.get('type', 'message')}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-async def _sse_stream(request: Request, channel: str, user_id: int):
+async def _sse_stream(
+    request: Request, channel: str, user_id: int, *, initial_events: list[dict] | None = None,
+):
     queue = await event_bus.subscribe(channel)
     last_check = time.monotonic()
     try:
         yield _format_event({"type": "connected"})
+        for init_event in initial_events or ():
+            yield _format_event(init_event)
         while True:
             if await request.is_disconnected():
                 break
@@ -106,8 +110,12 @@ async def stream_chat(request: Request, chat_id: int, ticket: str = Query(...)):
     # см. ChatService._get_chat_or_403.
     if not await check_chat_access(chat_id, user_id):
         raise PermissionDeniedError("Нет доступа к этому чату")
+    initial = (
+        [{"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}}]
+        if is_bot_thinking(chat_id) else None
+    )
     return StreamingResponse(
-        _sse_stream(request, f"chat:{chat_id}", user_id),
+        _sse_stream(request, f"chat:{chat_id}", user_id, initial_events=initial),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )

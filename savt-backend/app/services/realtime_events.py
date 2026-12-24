@@ -38,6 +38,10 @@ async def publish_message_unpinned(chat_id: int, message_id: int) -> None:
     await _publish_chat_event(chat_id, "message.unpinned", {"id": message_id})
 
 
+async def publish_bot_typing(chat_id: int, active: bool) -> None:
+    await _publish_chat_event(chat_id, "bot.typing", {"active": active, "sender_name": "Ася"})
+
+
 async def publish_chat_updated(chat_id: int, chat_summary: dict[str, Any]) -> None:
     await _publish_chat_list_event("chat.updated", chat_id, chat_summary)
 

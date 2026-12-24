@@ -14,6 +14,7 @@ from app.repositories.chat import (
     ChatPinRepository, ChatRepository, ChatSettingsRepository, MessageRepository, PinnedChatRepository,
 )
 from app.services.realtime_events import (
+    publish_bot_typing,
     publish_chat_updated,
     publish_message_created,
     publish_message_deleted,
@@ -38,6 +39,14 @@ from app.schemas.chat import (
 
 MAX_PINS_PER_CHAT = 10
 logger = logging.getLogger(__name__)
+
+_BOT_CHAT_LOCKS: dict[int, asyncio.Lock] = {}
+_BOT_PENDING_COUNT: dict[int, int] = {}
+
+
+def is_bot_thinking(chat_id: int) -> bool:
+    """True, пока бот обрабатывает сообщение в этом чате (Vision + RAG + LLM)."""
+    return _BOT_PENDING_COUNT.get(chat_id, 0) > 0
 
 
 def _schedule_attachment_cleanup(file_urls: list[str]) -> None:
@@ -516,18 +525,34 @@ class ChatService:
         async def _bot_reply():
             from app.database import AsyncSessionLocal
             from app.services.bot_service import check_rate_limit, handle_message
+            _BOT_PENDING_COUNT[chat_id] = _BOT_PENDING_COUNT.get(chat_id, 0) + 1
+            lock = _BOT_CHAT_LOCKS.setdefault(chat_id, asyncio.Lock())
             try:
-                async with AsyncSessionLocal() as bot_session:
-                    # Лимит проверяется до описания фото и распознавания голоса: это
-                    # тоже платные обращения к Yandex
-                    if not await check_rate_limit(bot_session, chat_id, data.text):
-                        return
-                    text_for_bot = await _bot_input_text(data)
-                    if not text_for_bot:
-                        return
-                    await handle_message(bot_session, chat_id, text_for_bot)
+                await publish_bot_typing(chat_id, True)
+                async with lock:
+                    async with AsyncSessionLocal() as bot_session:
+                        # Лимит проверяется до описания фото и распознавания голоса: это
+                        # тоже платные обращения к ИИ
+                        if not await check_rate_limit(bot_session, chat_id, data.text):
+                            return
+                        text_for_bot = await _bot_input_text(data)
+                        if not text_for_bot:
+                            return
+                        await handle_message(bot_session, chat_id, text_for_bot)
             except Exception:
                 logger.exception("Bot reply failed for chat %s", chat_id)
+            finally:
+                remaining = _BOT_PENDING_COUNT.get(chat_id, 1) - 1
+                if remaining <= 0:
+                    _BOT_PENDING_COUNT.pop(chat_id, None)
+                    if not lock.locked():
+                        _BOT_CHAT_LOCKS.pop(chat_id, None)
+                    try:
+                        await publish_bot_typing(chat_id, False)
+                    except Exception:
+                        logger.exception("Failed to publish bot.typing=false for chat %s", chat_id)
+                else:
+                    _BOT_PENDING_COUNT[chat_id] = remaining
 
         spawn(_bot_reply())
 
@@ -1049,7 +1074,9 @@ _IMAGE_ANALYSIS_PROMPT = (
     "2. Все заголовки разделов, подписи полей, таблицы и столбцы — перечисли каждый столбец/канал по порядку "
     "без пропусков (например, Насос H1, H2, H3, H4) вместе с точными значениями.\n"
     "3. Обязательно укажи визуальное состояние и ЦВЕТ кнопок, лампочек и индикаторов "
-    "(какие подсвечены зелёным, красным, жёлтым, а какие серые, неактивные или выключены).\n"
+    "(какие подсвечены зелёным, красным, жёлтым, а какие серые, неактивные или выключены). "
+    "Для каждого флажка/чекбокса отдельно проверяй и указывай ЦВЕТ галочки: ярко-зелёная галочка "
+    "означает ВКЛЮЧЕНО, бледно-серая/неактивная галочка или пустой квадрат означает ВЫКЛЮЧЕНО (не путай их!).\n"
     "4. Строго различай поля «задание / уставка / настройка» и фактические «текущие показания» "
     "(например, задание фиксированной частоты в ручном режиме — это не текущая частота работы насоса).\n"
     "5. Если текст или цифры нечитаемы — так и напиши, не придумывай значения."

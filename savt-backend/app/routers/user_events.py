@@ -15,7 +15,7 @@ from app.core.stream_tickets import (
     issue_ticket,
 )
 from app.models.user import User
-from app.services.chat_service import check_chat_access
+from app.services.chat_service import check_chat_access, is_bot_thinking
 
 router = APIRouter(prefix="/user-events", tags=["realtime"])
 
@@ -46,12 +46,16 @@ async def _authenticate(ticket: str) -> int | None:
     return user_id
 
 
-async def _ws_stream(websocket: WebSocket, channel: str, user_id: int) -> None:
+async def _ws_stream(
+    websocket: WebSocket, channel: str, user_id: int, *, initial_events: list[dict] | None = None,
+) -> None:
     await websocket.accept()
     queue = await event_bus.subscribe(channel)
 
     async def _sender() -> None:
         await websocket.send_text(json.dumps({"type": "connected"}))
+        for init_event in initial_events or ():
+            await websocket.send_text(json.dumps(init_event, ensure_ascii=False))
         last_check = time.monotonic()
         while True:
             try:
@@ -100,7 +104,11 @@ async def ws_chat(websocket: WebSocket, chat_id: int, ticket: str):
         await websocket.close(code=4403)
         return
 
-    await _ws_stream(websocket, f"chat:{chat_id}", user_id)
+    initial = (
+        [{"type": "bot.typing", "chat_id": chat_id, "data": {"active": True, "sender_name": "Ася"}}]
+        if is_bot_thinking(chat_id) else None
+    )
+    await _ws_stream(websocket, f"chat:{chat_id}", user_id, initial_events=initial)
 
 
 # Сигнал о новых ШУ в проектах пользователя - замена поллинга GET /cabinets.
