@@ -139,6 +139,16 @@ def _tokens(text: str) -> list[str]:
     return [_ELONGATION_RE.sub(r"\1", t) for t in raw]
 
 
+_PHOTO_BLOCK_RE = re.compile(r"\[Фото:[^\]]*\]")
+
+
+def _strip_photo_blocks(text: str) -> str:
+    """Убирает автоописания фото [Фото: ...], чтобы слова vision-модели
+    («работает», «ок», «переключите» и т.п.) не принимались за благодарность
+    или просьбу позвать оператора."""
+    return _PHOTO_BLOCK_RE.sub(" ", text).strip()
+
+
 def _has_phrase(tokens: list[str], phrase: tuple[str, ...]) -> bool:
     n = len(phrase)
     return any(tuple(tokens[i:i + n]) == phrase for i in range(len(tokens) - n + 1))
@@ -511,7 +521,8 @@ async def _retrieve_context(
 def _classify(text: str) -> str | None:
     """"positive" | "negative" | None. Негатив всегда перевешивает: во фразе
     "спасибо, но не работает" человек недоволен, а не благодарит."""
-    tokens = _tokens(text)
+    clean = _strip_photo_blocks(text)
+    tokens = _tokens(clean)
     if not tokens:
         return None
 
@@ -527,7 +538,9 @@ def _classify(text: str) -> str | None:
 
     if any(token in _NEGATIVE_WORDS for token in tokens):
         return "negative"
-    return "positive" if has_positive else None
+    if has_positive and "?" not in clean:
+        return "positive"
+    return None
 
 
 def _operator_intent(text: str) -> str | None:
@@ -995,9 +1008,11 @@ async def handle_message(
     if bot_user_id is None:
         return
 
+    plain_text = _strip_photo_blocks(user_text)
+
     # Опасность для людей — раньше всех остальных веток (в том числе опроса при сбое
     # Yandex): ответа от модели не ждём, оператор нужен сразу
-    if await _handle_urgent(session, chat, bot_user_id, user_text):
+    if await _handle_urgent(session, chat, bot_user_id, plain_text):
         return
 
     # Идёт пошаговый опрос после сбоя Yandex API (см. except ниже) — это
@@ -1008,13 +1023,13 @@ async def handle_message(
         await _advance_bot_down_intake(session, chat, bot_user_id)
         return
 
-    sentiment = _classify(user_text)
+    sentiment = _classify(plain_text)
 
     if await _resolve_if_thanked(session, chat, bot_user_id, sentiment):
         return
-    if await _answer_operator_offer(session, chat, bot_user_id, user_text):
+    if await _answer_operator_offer(session, chat, bot_user_id, plain_text):
         return
-    handled, insisting = await _handle_operator_request(session, chat, bot_user_id, user_text)
+    handled, insisting = await _handle_operator_request(session, chat, bot_user_id, plain_text)
     if handled:
         return
 

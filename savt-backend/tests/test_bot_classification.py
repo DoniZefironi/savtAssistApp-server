@@ -70,6 +70,14 @@ def test_classify_empty_text_returns_none():
     assert _classify("") is None
 
 
+def test_classify_ignores_vision_photo_block_and_questions():
+    # Vision-описание фото содержит «работает», но сам пользователь задаёт вопрос
+    text = "в таком случае насос у меня включен?\n\n[Фото: Насос Н1 работает, кнопка ПУСК зелёная]"
+    assert _classify(text) is None
+    assert _classify("[Фото: Насос работает, всё отлично]") is None
+    assert _classify("А насос сейчас работает?") is None
+
+
 # --- _operator_intent: ответ на предложение позвать оператора ---
 
 @pytest.mark.parametrize("text", ["да", "ага", "нужно", "оператора"])
