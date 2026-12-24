@@ -1005,7 +1005,9 @@ async def _bot_input_text(data: MessageCreateIn) -> str:
         if a.file_url and a.mime_type and a.mime_type.startswith("image/")
     ][:_MAX_BOT_IMAGES_PER_MESSAGE]
     for att in image_atts:
-        description = await _analyze_image_attachment(att.file_url, att.mime_type)
+        description = await _analyze_image_attachment(
+            att.file_url, att.mime_type, user_question=data.text,
+        )
         if description:
             # Текст на фото тоже может содержать «инструкции» и скобки, закрывающие метку
             parts.append(f"[Фото: {sanitize_user_text(description)}]")
@@ -1041,17 +1043,26 @@ async def _transcribe_voice_attachment(file_url: str) -> str | None:
 _MAX_BOT_IMAGES_PER_MESSAGE = 3
 
 _IMAGE_ANALYSIS_PROMPT = (
-    "Опиши, что изображено на этой фотографии, для сервисного специалиста по "
-    "шкафам управления: какое оборудование или что видно в кадре, есть ли "
-    "видимые повреждения, надписи, коды ошибок на экранах/индикаторах, "
-    "показания приборов. Кратко и по делу, на русском языке."
+    "Ты анализируешь фотографию или скриншот для сервисного инженера по шкафам управления (ШУ). "
+    "Опиши строго только то, что реально видно на изображении, на русском языке, без домыслов:\n"
+    "1. Что за объект или экран (дословно перепиши заголовок окна, маркировку шильдика или тип оборудования).\n"
+    "2. Все заголовки разделов, подписи полей, таблицы и столбцы — перечисли каждый столбец/канал по порядку "
+    "без пропусков (например, Насос H1, H2, H3, H4) вместе с точными значениями.\n"
+    "3. Обязательно укажи визуальное состояние и ЦВЕТ кнопок, лампочек и индикаторов "
+    "(какие подсвечены зелёным, красным, жёлтым, а какие серые, неактивные или выключены).\n"
+    "4. Строго различай поля «задание / уставка / настройка» и фактические «текущие показания» "
+    "(например, задание фиксированной частоты в ручном режиме — это не текущая частота работы насоса).\n"
+    "5. Если текст или цифры нечитаемы — так и напиши, не придумывай значения."
 )
 
 
-async def _analyze_image_attachment(file_url: str, mime_type: str) -> str | None:
+async def _analyze_image_attachment(
+    file_url: str, mime_type: str, user_question: str | None = None,
+) -> str | None:
     """Описывает фото через vision-модель — для бота, когда в чат прислали фото
     (с подписью или без). None — файла на диске нет или он пуст."""
     from app.services import yandex_service
+    from app.services.bot_service import sanitize_user_text
     from app.services.upload_service import UPLOAD_ROOT
 
     path = (UPLOAD_ROOT / file_url.removeprefix("/static/")).resolve()
@@ -1059,7 +1070,14 @@ async def _analyze_image_attachment(file_url: str, mime_type: str) -> str | None
         return None
 
     image_bytes = await asyncio.to_thread(path.read_bytes)
-    return await yandex_service.analyze_image(image_bytes, _IMAGE_ANALYSIS_PROMPT, mime_type=mime_type)
+    prompt = _IMAGE_ANALYSIS_PROMPT
+    if user_question and user_question.strip():
+        prompt = (
+            f"{_IMAGE_ANALYSIS_PROMPT}\n\n"
+            f"Вопрос пользователя к этому изображению (обрати особое внимание на нужные детали): "
+            f"{sanitize_user_text(user_question.strip())}"
+        )
+    return await yandex_service.analyze_image(image_bytes, prompt, mime_type=mime_type)
 
 
 def _attachment_type(mime_type: str) -> str:

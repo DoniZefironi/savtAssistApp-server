@@ -70,10 +70,12 @@ async def embed(client: httpx.AsyncClient, text: str) -> list[float]:
     return vector
 
 
-async def _completion(client: httpx.AsyncClient, messages: list[dict], max_tokens: int) -> str:
+async def _completion(
+    client: httpx.AsyncClient, messages: list[dict], max_tokens: int, *, temperature: float = 0.3,
+) -> str:
     data = await _post(client, "chat/completions", timeout=60, json={
         "model": settings.aiai_model, "messages": messages,
-        "temperature": 0.3, "max_tokens": max_tokens,
+        "temperature": temperature, "max_tokens": max_tokens,
     })
     try:
         choice = data["choices"][0]
@@ -120,7 +122,9 @@ async def analyze_image(
         {"type": "text", "text": prompt},
         {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
     ]
-    return await _completion(client, [{"role": "user", "content": content}], 3000)
+    return await _completion(
+        client, [{"role": "user", "content": content}], 3000, temperature=0.1,
+    )
 
 
 async def transcribe(
