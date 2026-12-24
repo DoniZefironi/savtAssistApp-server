@@ -450,7 +450,7 @@ class ChatService:
             self._mirror_to_bitrix(chat, sender, sender_id, data)
         if sender_id != chat.user_id:
             await self._push_to_chat_owner(chat, sender, data)
-        self._schedule_bot_reply(chat, sender_id, data)
+        self._schedule_bot_reply(chat, sender_id, data, message_id=msg.id)
 
         return result
 
@@ -517,7 +517,9 @@ class ChatService:
     # Бот отвечает только на сообщения владельца чата — не в личных заметках и
     # не в чатах заявок (там ведёт человек, при необходимости эскалируется в Bitrix)
     @staticmethod
-    def _schedule_bot_reply(chat: Chat, sender_id: int, data: MessageCreateIn) -> None:
+    def _schedule_bot_reply(
+        chat: Chat, sender_id: int, data: MessageCreateIn, message_id: int | None = None,
+    ) -> None:
         if chat.user_id != sender_id or not chat.bot_active or chat.chat_type in ("notes", "service_request"):
             return
         chat_id = chat.id
@@ -535,7 +537,7 @@ class ChatService:
                         # тоже платные обращения к ИИ
                         if not await check_rate_limit(bot_session, chat_id, data.text):
                             return
-                        text_for_bot = await _bot_input_text(data)
+                        text_for_bot = await _bot_input_text(data, message_id=message_id)
                         if not text_for_bot:
                             return
                         await handle_message(bot_session, chat_id, text_for_bot)
@@ -998,7 +1000,7 @@ def _build_message(msg, user, atts, rxns) -> MessageOut:
     )
 
 
-async def _bot_input_text(data: MessageCreateIn) -> str:
+async def _bot_input_text(data: MessageCreateIn, message_id: int | None = None) -> str:
     """Текст, на который отвечает бот: сам текст сообщения плюс расшифровка
     голосового (если текста нет) и описания прикреплённых фото.
 
@@ -1008,7 +1010,7 @@ async def _bot_input_text(data: MessageCreateIn) -> str:
     анализируются независимо от наличия текста — подпись и само фото дополняют
     друг друга; их количество ограничено, чтобы не гонять vision-модель по всем
     сразу, если их прислали много."""
-    from app.services.bot_service import sanitize_user_text
+    from app.services.bot_service import remember_message_photo_notes, sanitize_user_text
 
     # Текст пользователя — недоверенный: служебные заголовки и «[Источник]» в нём
     # обезвреживаются, чтобы его нельзя было выдать за контекст из базы знаний
@@ -1029,13 +1031,18 @@ async def _bot_input_text(data: MessageCreateIn) -> str:
         a for a in data.attachments
         if a.file_url and a.mime_type and a.mime_type.startswith("image/")
     ][:_MAX_BOT_IMAGES_PER_MESSAGE]
+    photo_blocks: list[str] = []
     for att in image_atts:
         description = await _analyze_image_attachment(
             att.file_url, att.mime_type, user_question=data.text,
         )
         if description:
             # Текст на фото тоже может содержать «инструкции» и скобки, закрывающие метку
-            parts.append(f"[Фото: {sanitize_user_text(description)}]")
+            block = f"[Фото: {sanitize_user_text(description)}]"
+            photo_blocks.append(block)
+            parts.append(block)
+    if message_id is not None and photo_blocks:
+        remember_message_photo_notes(message_id, photo_blocks)
 
     return "\n\n".join(parts)
 
@@ -1072,7 +1079,8 @@ _IMAGE_ANALYSIS_PROMPT = (
     "Опиши строго только то, что реально видно на изображении, на русском языке, без домыслов:\n"
     "1. Что за объект или экран (дословно перепиши заголовок окна, маркировку шильдика или тип оборудования).\n"
     "2. Все заголовки разделов, подписи полей, таблицы и столбцы — перечисли каждый столбец/канал по порядку "
-    "без пропусков (например, Насос H1, H2, H3, H4) вместе с точными значениями.\n"
+    "без пропусков (например, Насос H1, H2, H3, H4) вместе с точными значениями и расположением на экране "
+    "(левая/правая колонка, верх/низ).\n"
     "3. Обязательно укажи визуальное состояние и ЦВЕТ кнопок, лампочек и индикаторов "
     "(какие подсвечены зелёным, красным, жёлтым, а какие серые, неактивные или выключены). "
     "Для каждого флажка/чекбокса отдельно проверяй и указывай ЦВЕТ галочки: ярко-зелёная галочка "

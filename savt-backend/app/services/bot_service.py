@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,39 @@ from app.services.realtime_events import publish_chat_updated, publish_message_c
 _BOT_NAME = "Ася"
 logger = logging.getLogger(__name__)
 
+# Кэш описаний фото по message.id: позволяет помнить экран с прошлого фото
+# при уточняющих вопросах пользователя в том же чате без изменения схемы БД
+_MESSAGE_PHOTO_NOTES: OrderedDict[int, str] = OrderedDict()
+_PHOTO_CACHE_MAX = 500
+_HISTORY_PHOTO_LIMIT = 2
+
+
+def remember_message_photo_notes(message_id: int, photo_blocks: list[str]) -> None:
+    note = "\n\n".join(b for b in photo_blocks if b)
+    if not note:
+        return
+    _MESSAGE_PHOTO_NOTES[message_id] = note
+    _MESSAGE_PHOTO_NOTES.move_to_end(message_id)
+    while len(_MESSAGE_PHOTO_NOTES) > _PHOTO_CACHE_MAX:
+        _MESSAGE_PHOTO_NOTES.popitem(last=False)
+
+
+def get_message_photo_note(message_id: int) -> str | None:
+    note = _MESSAGE_PHOTO_NOTES.get(message_id)
+    if note is not None:
+        _MESSAGE_PHOTO_NOTES.move_to_end(message_id)
+    return note
+
+
+_MD_PREVIEW_RE = re.compile(r"(?:^|\n)\s*(?:>+|#{1,6})\s*")
+
+
+def _strip_markdown_for_preview(text: str) -> str:
+    """Убирает служебные маркеры Markdown из текста пуш-уведомлений."""
+    cleaned = _MD_PREVIEW_RE.sub(" ", text)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
+    return " ".join(cleaned.split())
+
 # Модель отвечает им, когда вопрос понятен, но ответа в контексте нет (см. системный
 # промпт). Пользователю уходит не он, а готовая фраза с предложением оператора
 _NO_ANSWER_MARKER = "[[НЕТ_ОТВЕТА]]"
@@ -30,7 +64,9 @@ _SYSTEM_PROMPT = """Ты — помощник Ася, виртуальный а�
 Ты помогаешь пользователям с вопросами по шкафам управления (ШУ): гарантия, документация, неисправности, обслуживание.
 
 Правила:
-- Отвечай чётко, кратко, структурированно.
+- Веди живой, естественный диалог как внимательный инженер поддержки: отвечай чётко, кратко и по делу, без канцелярских штампов и повторений «Для вашего ШУ … в документации указано» в каждом сообщении.
+- На уточняющий вопрос по предыдущему сообщению или фото отвечай коротко и точечно — только на то, что спросили сейчас. Не повторяй заново то, что ты уже сказала в прошлом ответе, и не перечисляй соседние окна или разделы из контекста, о которых пользователь не спрашивал.
+- Если в текущем или предыдущем сообщении было фото экрана (блок "[Фото: ...]"), опирайся на реальные подписи полей, текущие значения и расположение элементов именно на этом фото (например, левая/правая колонка, текущее значение 0.0), а не переписывай длинные сухие формулировки из руководства.
 - Пользователь уже в чате Savt Assist. Для навигации по этому приложению сразу называй нужную карточку или раздел без повторения названия приложения.
 - Используй только информацию из предоставленного контекста.
 - В контексте у каждого фрагмента указан источник в квадратных скобках. Источник "Документация ШУ" приоритетнее источников "FAQ" и "База знаний" — это точные данные по конкретному объекту, а не общая информация. Если по одному и тому же вопросу есть фрагменты и из документации, и из FAQ/базы знаний — в первую очередь опирайся на документацию, а общие источники используй только как дополнение или если документации по этому вопросу нет.
@@ -52,9 +88,9 @@ _SYSTEM_PROMPT = """Ты — помощник Ася, виртуальный а�
 - Если напишут на белорусском - отвечай на нем. 
 - Обращайся к пользователю на "вы".
 - Никогда не начинай ответ с приветствия ("Здравствуйте", "Добрый день", "Добрый вечер" и подобных) — диалог уже идёт, приветствие было в начале.
-- Если в контексте есть фраза, подтверждающая твой ответ, — добавь её в конце в формате:
+- Если в контексте есть важный норматив, цифра или формулировка, подтверждающая твой ответ, — можешь добавить её в конце в формате:
   > "цитата (1–2 предложения)"
-  Если подходящей цитаты нет — не добавляй блок цитаты."""
+  На короткие уточняющие реплики и очевидные вопросы по фото цитату добавлять не нужно. Если подходящей цитаты нет — не добавляй блок цитаты."""
 
 # Разбор ответа пользователя идёт по СЛОВАМ, а не по вхождению подстроки:
 # поиск подстроки (`keyword in text.lower()`) давал бы ложные срабатывания —
@@ -609,7 +645,7 @@ async def _send_bot_message(session: AsyncSession, chat: Chat, bot_user_id: int,
     await session.refresh(msg)
     from app.services.push_service import send_push
     await send_push(
-        session, chat.user_id, _BOT_NAME, text[:100],
+        session, chat.user_id, _BOT_NAME, _strip_markdown_for_preview(text)[:100],
         {"chat_id": str(chat.id), "type": "chat_message"},
         notification_type="chat_message",
     )
@@ -897,14 +933,31 @@ async def _generate_answer(
     search_query = _build_search_query(history, bot_user_id, user_text)
     prompt_text = await _build_prompt_text(session, chat, search_query, user_text)
 
+    # Подкладываем сохранённые описания до 2 последних фото из истории чата,
+    # чтобы на уточняющем вопросе («в какое поле задать?») бот по-прежнему видел экран
+    photo_msg_ids: set[int] = set()
+    for h in reversed(history[:-1]):
+        if h.sender_id != bot_user_id and get_message_photo_note(h.id):
+            photo_msg_ids.add(h.id)
+            if len(photo_msg_ids) >= _HISTORY_PHOTO_LIMIT:
+                break
+
     # история без последнего сообщения — это текущий вопрос, он идёт в prompt_text
-    gpt_messages = [
-        {
-            "role": "assistant" if h.sender_id == bot_user_id else "user",
-            "text": h.text if h.sender_id == bot_user_id else sanitize_user_text(h.text),
-        }
-        for h in history[:-1] if h.text
-    ]
+    gpt_messages = []
+    for h in history[:-1]:
+        if h.sender_id == bot_user_id:
+            if h.text:
+                gpt_messages.append({"role": "assistant", "text": h.text})
+            continue
+        parts: list[str] = []
+        if h.text:
+            parts.append(sanitize_user_text(h.text))
+        if h.id in photo_msg_ids:
+            note = get_message_photo_note(h.id)
+            if note:
+                parts.append(note)
+        if parts:
+            gpt_messages.append({"role": "user", "text": "\n\n".join(parts)})
     gpt_messages.append({"role": "user", "text": prompt_text})
 
     system = _SYSTEM_PROMPT

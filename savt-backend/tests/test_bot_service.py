@@ -405,6 +405,39 @@ async def test_long_question_is_searched_as_is(db_session, env, make_user, make_
     assert env.searched == [text]
 
 
+async def test_follow_up_includes_cached_photo_notes_from_previous_turn(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    photo_msg = await say(chat, user, "где задать время аварии?")
+    bot_service.remember_message_photo_notes(
+        photo_msg.id, ["[Фото: слева колонка 'тайм-аут контроля высокого напряжения, сек' = 0.0]"],
+    )
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений."))
+    await db_session.flush()
+    await say(chat, user, "так а в какое поле задать значение")
+
+    await bot_service.handle_message(db_session, chat.id, "так а в какое поле задать значение")
+
+    first_user_msg = env.completions[0].messages[0]
+    assert first_user_msg["role"] == "user"
+    assert "тайм-аут контроля высокого напряжения" in first_user_msg["text"]
+
+
+async def test_push_preview_strips_markdown_markers(db_session, env, make_user, make_chat, bot_id):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+
+    await bot_service._send_bot_message(
+        db_session, chat, bot_id, "Поле **«тайм-аут»** слева.\n> \"цитата\"",
+    )
+
+    assert "**" not in env.pushes[0].body
+    assert ">" not in env.pushes[0].body
+    assert "«тайм-аут»" in env.pushes[0].body
+
+
 # --- handle_message: решение проблемы ---
 
 async def test_thanks_resolve_an_open_problem(db_session, env, make_user, make_chat, say, bot_id):
