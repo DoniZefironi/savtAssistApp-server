@@ -37,6 +37,16 @@ async def list_chats(
 ):
     return await ChatService(session).list_chats(current_user.id, chat_type=chat_type, archived=archived)
 
+
+# Один чат по ID (для диплинка/пуша без загрузки всего списка GET /chats)
+@router.get("/chats/{chat_id}", response_model=ChatListOut)
+async def get_chat(
+    chat_id: int,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    return await ChatService(session).get_chat_detail(chat_id, current_user.id)
+
 # Получить/создать чат ШУ
 @router.get("/cabinets/{cabinet_id}/chat", response_model=ChatOut)
 async def get_cabinet_chat(

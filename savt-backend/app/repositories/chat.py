@@ -1,4 +1,4 @@
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -181,41 +181,79 @@ class ChatRepository:
         result = await self.session.execute(stmt)
         return result.all()
 
-    async def get_unread_count(self, chat_id: int, user_id: int) -> int:
+    async def get_unread_count(
+        self, chat_id: int, reader_id: int, *, for_staff: bool | None = None,
+    ) -> int:
+        if for_staff is True:
+            side_cond = and_(
+                Message.sender_id == Chat.user_id,
+                Message.id > func.coalesce(Chat.staff_last_read_message_id, 0),
+            )
+        elif for_staff is False:
+            side_cond = and_(
+                Message.sender_id != Chat.user_id,
+                Message.id > func.coalesce(Chat.user_last_read_message_id, 0),
+            )
+        else:
+            side_cond = or_(
+                and_(
+                    Chat.user_id == reader_id,
+                    Message.sender_id != Chat.user_id,
+                    Message.id > func.coalesce(Chat.user_last_read_message_id, 0),
+                ),
+                and_(
+                    Chat.user_id != reader_id,
+                    Message.sender_id == Chat.user_id,
+                    Message.id > func.coalesce(Chat.staff_last_read_message_id, 0),
+                ),
+            )
         result = await self.session.execute(
-            select(func.count(Message.id)).where(
+            select(func.count(Message.id))
+            .join(Chat, Chat.id == Message.chat_id)
+            .where(
                 Message.chat_id == chat_id,
-                Message.sender_id != user_id,
-                Message.is_read == False,
                 Message.deleted_at.is_(None),
+                side_cond,
             )
         )
         return result.scalar() or 0
 
     async def get_unread_counts_batch(
-        self, chat_ids: list[int], reader_id: int
+        self, chat_ids: list[int], reader_id: int, *, for_staff: bool = False,
     ) -> dict[int, int]:
         if not chat_ids:
             return {}
+        if for_staff:
+            side_cond = and_(
+                Message.sender_id == Chat.user_id,
+                Message.id > func.coalesce(Chat.staff_last_read_message_id, 0),
+            )
+        else:
+            side_cond = and_(
+                Message.sender_id != Chat.user_id,
+                Message.id > func.coalesce(Chat.user_last_read_message_id, 0),
+            )
         result = await self.session.execute(
             select(Message.chat_id, func.count(Message.id))
+            .join(Chat, Chat.id == Message.chat_id)
             .where(
                 Message.chat_id.in_(chat_ids),
-                Message.sender_id != reader_id,
-                Message.is_read == False,
                 Message.deleted_at.is_(None),
+                side_cond,
             )
             .group_by(Message.chat_id)
         )
         return {row[0]: row[1] for row in result.all()}
 
     async def count_unread_chats(self, reader_id: int) -> int:
+        # Для операторов и дашборда: считаем чаты с непрочитанными сообщениями
+        # от самого клиента (ответы коллег-операторов и бота сюда не попадают)
         result = await self.session.execute(
             select(func.count(func.distinct(Message.chat_id)))
             .join(Chat, Chat.id == Message.chat_id)
             .where(
-                Message.sender_id != reader_id,
-                Message.is_read == False,
+                Message.sender_id == Chat.user_id,
+                Message.id > func.coalesce(Chat.staff_last_read_message_id, 0),
                 Message.deleted_at.is_(None),
                 Chat.chat_type.in_(VISIBLE_CHAT_TYPES),
                 Chat.archived_at.is_(None),
@@ -333,20 +371,55 @@ class MessageRepository:
             mapping[rxn.message_id].append(rxn)
         return mapping
 
-    async def mark_read(self, chat_id: int, reader_id: int) -> list[int]:
+    async def mark_read(self, chat: Chat, reader_id: int) -> list[int]:
         from sqlalchemy import update
+        is_owner = reader_id == chat.user_id
+        if is_owner:
+            sender_cond = Message.sender_id != chat.user_id
+            cursor = chat.user_last_read_message_id or 0
+        else:
+            sender_cond = Message.sender_id == chat.user_id
+            cursor = chat.staff_last_read_message_id or 0
+
         result = await self.session.execute(
             update(Message)
             .where(
-                Message.chat_id == chat_id,
-                Message.sender_id != reader_id,
-                Message.is_read == False,
+                Message.chat_id == chat.id,
+                sender_cond,
+                Message.id > cursor,
                 Message.deleted_at.is_(None),
             )
             .values(is_read=True)
             .returning(Message.id)
         )
-        return list(result.scalars().all())
+        message_ids = list(result.scalars().all())
+        if message_ids:
+            new_cursor = max(message_ids)
+            if is_owner:
+                await self.session.execute(
+                    update(Chat)
+                    .where(Chat.id == chat.id)
+                    .values(
+                        user_last_read_message_id=func.greatest(
+                            func.coalesce(Chat.user_last_read_message_id, 0), new_cursor,
+                        )
+                    )
+                )
+                if (chat.user_last_read_message_id or 0) < new_cursor:
+                    chat.user_last_read_message_id = new_cursor
+            else:
+                await self.session.execute(
+                    update(Chat)
+                    .where(Chat.id == chat.id)
+                    .values(
+                        staff_last_read_message_id=func.greatest(
+                            func.coalesce(Chat.staff_last_read_message_id, 0), new_cursor,
+                        )
+                    )
+                )
+                if (chat.staff_last_read_message_id or 0) < new_cursor:
+                    chat.staff_last_read_message_id = new_cursor
+        return message_ids
 
     async def add_attachment(self, message_id: int, att_data: dict) -> MessageAttachment:
         att = MessageAttachment(message_id=message_id, **att_data)

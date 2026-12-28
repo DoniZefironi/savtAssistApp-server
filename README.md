@@ -3547,6 +3547,11 @@ NAS-папки: такие всегда заводятся с `is_internal: true
 
 ---
 
+### GET `/chats/{chat_id}`
+Детали одного чата в том же формате `ChatListOut`, что и элемент списка `GET /chats` (название ШУ/проекта, статус бота, заявка, `unread_count`, `is_pinned`, `last_message_text`). Удобно для прямого перехода в чат по пушу или диплинку без загрузки всего списка чатов. Доступ проверяется так же, как на `GET /chats/{chat_id}/messages`: чужой чат → `403`, несуществующий → `404`.
+
+---
+
 ### PUT `/chats/{chat_id}/pin-chat`
 Закрепить чат в СВОЁМ списке — `204` без тела. Идемпотентно (повторный вызов ничего не ломает). Личное действие: не видно ни другой стороне переписки, ни (для чатов, доступных операторам) другим операторам — у каждого своё состояние. Не путать с закреплением отдельных сообщений внутри чата (`PUT /chats/{chat_id}/pin/{msg_id}` ниже) — это про сам чат целиком, в общем списке.
 
@@ -4001,10 +4006,10 @@ Yandex API» в разделе про бота). `204 No Content`.
 ---
 
 ### GET `/operator/events/chats?ticket=...`
-Глобальный канал — замена поллинга списка чатов (`chats-page.tsx`). Событие `chat.created`/`chat.updated` приходит при новом сообщении (в т.ч. от бота), новом чате, смене `bot_active`/`operator_requested`/`problem_status`.
+Глобальный канал — замена поллинга списка чатов (`chats-page.tsx`). События `chat.created`/`chat.updated`/`chat.deleted` приходят при новом сообщении (в т.ч. от бота), новом чате, очистке/удалении чата, смене `bot_active`/`operator_requested`/`problem_status`.
 
 ### GET `/operator/events/chats/{chat_id}?ticket=...`
-Канал открытого чата — замена поллинга сообщений (`chat-conversation.tsx`). События: `message.created`, `message.updated`, `message.deleted`, `message.reaction_changed`, `message.pinned`, `message.unpinned`, `message.read`, `chat.typing` (и устаревшее `bot.typing` для обратной совместимости).
+Канал открытого чата — замена поллинга сообщений (`chat-conversation.tsx`). События: `message.created`, `message.updated`, `message.deleted`, `message.reaction_changed`, `message.pinned`, `message.unpinned`, `message.read`, `chat.cleared`, `chat.deleted`, `chat.typing` (и устаревшее `bot.typing` для обратной совместимости).
 
 Доступ к конкретному чату проверяется при каждом подключении (не только валидность тикета): роль перечитывается из БД, а личные заметки пользователя (`notes`) закрыты и от операторов. Нет доступа → `403`.
 
@@ -4048,8 +4053,8 @@ data: {"type":"message.created","chat_id":11,"data":{...MessageOut...}}
 **Важно про payload `chat.updated`/`chat.created`:** `data` — best-effort снимок (`id`, `chat_type`, `cabinet_id`, `user_id`, `last_message_text`, `problem_status`, `bot_active`, `operator_requested`), **без** `unread_count` — он зависит от конкретного оператора-получателя и здесь не считается. Событие стоит трактовать как сигнал инвалидировать React Query кэш и перезапросить актуальные данные, а не как источник истины для всех полей.
 
 **Ограничения, о которых стоит знать:**
-- Доставка *at-most-once* и без буферизации на сервере: если соединение оборвалось (сон вкладки, сеть), пропущенные события не повторяются. При (пере)подключении стоит один раз перезапросить актуальные данные через обычный REST, а не полагаться только на поток.
-- `DELETE /operator/chats/{chat_id}` (удаление чата целиком) событие не публикует — крайне редкое действие, обычно инициируется тем же оператором, который смотрит на список.
+- Доставка *at-most-once* и без буферизации на сервере: если соединение оборвалось (сон вкладки, сеть), пропущенные события не повторяются. При (пере)подключении стоит один раз перезапросить актуальные данные через обычный REST (например `GET /chats/{chat_id}/messages?after_id=<последний_id>`), а не полагаться только на поток.
+- `DELETE /chats/{chat_id}` и `DELETE /operator/chats/{chat_id}` публикуют `chat.deleted` (`{"type": "chat.deleted", "chat_id": ..., "data": {"id": ...}}`) в канал открытого чата и каналы списков (`operator_chats` для не-`notes` и `user_chats:{owner_id}`), а `DELETE /operator/chats/{chat_id}/messages` — `chat.cleared` в канал чата + `chat.updated` в списки.
 - Работает в рамках одного процесса api (см. `Dockerfile` — uvicorn без `--workers`). Если когда-нибудь потребуется несколько инстансов api, канал нужно будет перевести на Redis pub/sub.
 
 Пример на фронте:

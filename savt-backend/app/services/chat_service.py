@@ -16,7 +16,9 @@ from app.repositories.chat import (
 from app.services import typing_service
 from app.services.realtime_events import (
     publish_bot_typing,
+    publish_chat_cleared,
     publish_chat_created,
+    publish_chat_deleted,
     publish_chat_updated,
     publish_message_created,
     publish_message_deleted,
@@ -274,7 +276,7 @@ class ChatService:
             return []
 
         chat_ids = [chat.id for chat, _, _, _, _ in rows]
-        unread_counts = await self.chat_repo.get_unread_counts_batch(chat_ids, operator_id)
+        unread_counts = await self.chat_repo.get_unread_counts_batch(chat_ids, operator_id, for_staff=True)
         last_msgs = await self.msg_repo.get_last_messages_batch(chat_ids)
         last_previews = await self._last_message_previews(last_msgs)
         sr_ids = [chat.service_request_id for chat, _, _, _, _ in rows if chat.service_request_id is not None]
@@ -318,6 +320,64 @@ class ChatService:
             ))
         return result
 
+    # Детали одного чата для владельца (или оператора с доступом) — позволяет
+    # открывать чат по прямому ID из пуша/диплинка без загрузки всего GET /chats.
+    async def get_chat_detail(self, chat_id: int, user_id: int) -> ChatListOut:
+        chat = await self._get_chat_or_403(chat_id, user_id)
+        is_staff_view = user_id != chat.user_id
+
+        cabinet_name = None
+        cabinet_object_number = None
+        if chat.cabinet_id:
+            from app.repositories.cabinet import CabinetRepository
+            cab = await CabinetRepository(self.session).get_by_id(chat.cabinet_id)
+            if cab:
+                cabinet_name = cab.admin_internal_name or cab.object_number
+                cabinet_object_number = cab.object_number
+
+        project_name = None
+        if chat.project_id:
+            from app.repositories.project import ProjectRepository
+            proj = await ProjectRepository(self.session).get_by_id(chat.project_id)
+            project_name = proj.name if proj else None
+
+        user = await self._get_user(chat.user_id) if is_staff_view else None
+        unread = await self.chat_repo.get_unread_count(chat.id, user_id, for_staff=is_staff_view)
+        is_pinned = await self.chat_pin_repo.is_pinned(user_id, chat.id)
+        last_msgs = await self.msg_repo.get_last_messages_batch([chat.id])
+        last_previews = await self._last_message_previews(last_msgs)
+
+        sr = None
+        if chat.service_request_id:
+            sr_map = await self._get_service_requests([chat.service_request_id])
+            sr = sr_map.get(chat.service_request_id)
+
+        return ChatListOut(
+            id=chat.id,
+            chat_type=chat.chat_type,
+            cabinet_id=chat.cabinet_id,
+            cabinet_name=cabinet_name,
+            cabinet_object_number=cabinet_object_number,
+            project_id=chat.project_id,
+            project_name=project_name,
+            user_id=chat.user_id if is_staff_view else None,
+            user_name=user.full_name if user else None,
+            user_phone=user.phone if user else None,
+            last_message_text=last_previews.get(chat.id),
+            last_message_at=chat.last_message_at,
+            unread_count=unread,
+            problem_status=chat.problem_status,
+            bot_active=chat.bot_active,
+            operator_requested=chat.operator_requested,
+            service_request_id=chat.service_request_id,
+            service_request_type=sr.request_type if sr else None,
+            service_request_status=sr.status if sr else None,
+            service_request_description=sr.description if sr else None,
+            service_request_created_at=sr.created_at if sr else None,
+            archived_at=chat.archived_at,
+            is_pinned=is_pinned,
+        )
+
     # Один чат с тем же обогащением, что и в списке (имя ШУ/проекта, автор) —
     # для прямого перехода по ID (пуш, ссылка, перезагрузка страницы), когда
     # список чатов оператора ещё не загружен и строки взять неоткуда.
@@ -347,7 +407,7 @@ class ChatService:
         from app.repositories.user import UserRepository
         user = await UserRepository(self.session).get_by_id(chat.user_id)
 
-        unread = await self.chat_repo.get_unread_count(chat.id, operator_id)
+        unread = await self.chat_repo.get_unread_count(chat.id, operator_id, for_staff=True)
         is_pinned = await self.chat_pin_repo.is_pinned(operator_id, chat.id)
         last_text = None
         msgs = await self.msg_repo.get_messages(chat.id, limit=1)
@@ -493,7 +553,7 @@ class ChatService:
         await self.session.commit()
         await self.session.refresh(msg)
         sender = await self._get_user(sender_id)
-        result = await self._build_message_out(msg, sender)
+        result = await self._build_message_out(msg, sender, chat=chat)
 
         await typing_service.clear_typing(chat_id, sender_id)
         await publish_message_created(chat_id, result.model_dump(mode="json"))
@@ -522,7 +582,8 @@ class ChatService:
         existing = await self.msg_repo.find_by_client_token(sender_id, client_token)
         if existing is None:
             return None
-        return await self._build_message_out(existing, await self._get_user(sender_id))
+        chat = await self.chat_repo.get_by_id(existing.chat_id)
+        return await self._build_message_out(existing, await self._get_user(sender_id), chat=chat)
 
     async def _store_attachments(self, message_id: int, attachments) -> None:
         for att in attachments:
@@ -633,7 +694,7 @@ class ChatService:
         self, chat_id: int, user_id: int, before_id: int | None, limit: int,
         search: str | None = None, around_id: int | None = None, after_id: int | None = None,
     ) -> list[MessageOut]:
-        await self._get_chat_or_403(chat_id, user_id)
+        chat = await self._get_chat_or_403(chat_id, user_id)
         if around_id is not None:
             rows = await self.msg_repo.get_messages_around(chat_id, around_id, limit)
         elif after_id is not None:
@@ -646,13 +707,13 @@ class ChatService:
         atts = await self.msg_repo.get_attachments(msg_ids)
         rxns = await self.msg_repo.get_reactions(msg_ids)
         return [
-            _build_message(msg, user, atts.get(msg.id, []), rxns.get(msg.id, []))
+            _build_message(msg, user, atts.get(msg.id, []), rxns.get(msg.id, []), chat=chat)
             for msg, user in rows
         ]
 
     async def mark_read(self, chat_id: int, user_id: int) -> None:
         chat = await self._get_chat_or_403(chat_id, user_id)
-        message_ids = await self.msg_repo.mark_read(chat_id, user_id)
+        message_ids = await self.msg_repo.mark_read(chat, user_id)
         await self.session.commit()
         # Собеседник узнаёт о прочтении сразу через SSE, а не после ручного
         # обновления страницы/рефетча
@@ -696,7 +757,7 @@ class ChatService:
         msg.edited_at = datetime.now(timezone.utc)
         await self.session.commit()
         # Править можно только своё сообщение, так что отправитель — сам редактирующий
-        result = await self._build_message_out(msg, await self._get_user(user_id))
+        result = await self._build_message_out(msg, await self._get_user(user_id), chat=chat)
         await publish_message_updated(chat_id, result.model_dump(mode="json"))
         # Если отредактировали последнее видимое сообщение — обновляем превью в списке чатов
         latest = (await self.msg_repo.get_last_messages_batch([chat_id])).get(chat_id)
@@ -796,10 +857,13 @@ class ChatService:
             raise PermissionDeniedError("Нет доступа к этому чату")
         if chat.chat_type == "support":
             raise PermissionDeniedError("Чат поддержки нельзя удалить")
+        owner_id = chat.user_id
+        is_notes = chat.chat_type == "notes"
         attachment_urls = await self.msg_repo.list_all_attachment_urls(chat_id)
         await self.session.delete(chat)
         await self.session.commit()
         _schedule_attachment_cleanup(attachment_urls)
+        await publish_chat_deleted(chat_id, chat_owner_id=owner_id, is_notes=is_notes)
 
     async def set_wallpaper(self, chat_id: int, user_id: int, wallpaper_url: str | None) -> ChatSettingsOut:
         chat = await self.chat_repo.get_by_id(chat_id)
@@ -906,10 +970,13 @@ class ChatService:
         chat = await self.chat_repo.get_by_id(chat_id)
         if chat is None:
             raise NotFoundError("Чат не найден")
+        owner_id = chat.user_id
+        is_notes = chat.chat_type == "notes"
         attachment_urls = await self.msg_repo.list_all_attachment_urls(chat_id)
         await self.session.delete(chat)
         await self.session.commit()
         _schedule_attachment_cleanup(attachment_urls)
+        await publish_chat_deleted(chat_id, chat_owner_id=owner_id, is_notes=is_notes)
 
     async def clear_chat_messages(self, chat_id: int) -> None:
         from sqlalchemy import update as sa_update
@@ -923,6 +990,7 @@ class ChatService:
             .values(deleted_at=now, text=None)
         )
         await self.session.commit()
+        await publish_chat_cleared(chat_id, chat_summary_dict(chat, None))
 
     async def get_chat_settings(self, user_id: int, chat_id: int | None) -> ChatSettingsOut:
         if chat_id is not None:
@@ -1064,7 +1132,7 @@ class ChatService:
     # так же, как get_messages. Внутренние вызывающие (pin/unpin) проверку уже
     # сделали, повтор почти бесплатен — Chat/User/Role лежат в identity map сессии.
     async def get_pinned_messages(self, chat_id: int, user_id: int) -> list[MessageOut]:
-        await self._get_chat_or_403(chat_id, user_id)
+        chat = await self._get_chat_or_403(chat_id, user_id)
         rows = await self.pin_repo.list_pins(chat_id)
         if not rows:
             return []
@@ -1072,14 +1140,14 @@ class ChatService:
         atts = await self.msg_repo.get_attachments(msg_ids)
         rxns = await self.msg_repo.get_reactions(msg_ids)
         return [
-            _build_message(msg, user, atts.get(msg.id, []), rxns.get(msg.id, []))
+            _build_message(msg, user, atts.get(msg.id, []), rxns.get(msg.id, []), chat=chat)
             for msg, user in rows
         ]
 
-    async def _build_message_out(self, msg, user) -> MessageOut:
+    async def _build_message_out(self, msg, user, chat: Chat | None = None) -> MessageOut:
         atts = (await self.msg_repo.get_attachments([msg.id])).get(msg.id, [])
         rxns = (await self.msg_repo.get_reactions([msg.id])).get(msg.id, [])
-        return _build_message(msg, user, atts, rxns)
+        return _build_message(msg, user, atts, rxns, chat=chat)
 
 
 # Проверка доступа к чату для SSE/WS-стримов (см. operator_events.py, user_events.py).
@@ -1136,7 +1204,21 @@ def _to_chat_out(chat: Chat) -> ChatOut:
     )
 
 
-def _build_message(msg, user, atts, rxns) -> MessageOut:
+def _is_message_read(msg, chat: Chat | None) -> bool:
+    if chat is None:
+        return bool(msg.is_read)
+    if msg.sender_id == chat.user_id:
+        return (
+            chat.staff_last_read_message_id is not None
+            and msg.id <= chat.staff_last_read_message_id
+        )
+    return (
+        chat.user_last_read_message_id is not None
+        and msg.id <= chat.user_last_read_message_id
+    )
+
+
+def _build_message(msg, user, atts, rxns, chat: Chat | None = None) -> MessageOut:
     return MessageOut(
         id=msg.id,
         chat_id=msg.chat_id,
@@ -1144,7 +1226,7 @@ def _build_message(msg, user, atts, rxns) -> MessageOut:
         sender_name=user.full_name if user else None,
         text=msg.text,
         reply_to_message_id=msg.reply_to_message_id,
-        is_read=msg.is_read,
+        is_read=_is_message_read(msg, chat),
         created_at=msg.created_at,
         edited_at=msg.edited_at,
         deleted_at=msg.deleted_at,

@@ -62,6 +62,12 @@ class Chat(Base):
     bot_down_intake_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # время последнего сообщения от пользователя (для follow-up таймера)
     last_user_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Раздельные курсоры прочтения по сторонам диалога: владелец чата читает
+    # сообщения поддержки/бота (sender_id != chat.user_id), а сотрудники поддержки —
+    # сообщения владельца (sender_id == chat.user_id). Так заход второго оператора
+    # не обнуляет непрочитанные клиента, а ответы коллег/бота не висят у операторов.
+    user_last_read_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    staff_last_read_message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # если не NULL - чат в архиве (заявка закрыта): скрыт из активного списка,
     # read-only для новых сообщений; при повторном открытии заявки сбрасывается в NULL.
     # Чисто флаг состояния - сообщения физически никуда не переносятся.

@@ -168,6 +168,7 @@ GET    /chats  authenticated
 GET    /chats/settings  authenticated
 PATCH  /chats/settings  authenticated
 DELETE /chats/{chat_id}  authenticated
+GET    /chats/{chat_id}  authenticated
 GET    /chats/{chat_id}/attachments  authenticated
 DELETE /chats/{chat_id}/messages  authenticated
 GET    /chats/{chat_id}/messages  authenticated

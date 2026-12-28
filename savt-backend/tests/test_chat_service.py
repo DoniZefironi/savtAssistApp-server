@@ -27,9 +27,10 @@ def events(monkeypatch):
         return _publish
 
     for name in (
-        "publish_chat_created", "publish_chat_updated", "publish_message_created",
-        "publish_message_deleted", "publish_message_pinned", "publish_message_unpinned",
-        "publish_message_updated", "publish_messages_read", "publish_reaction_changed",
+        "publish_chat_cleared", "publish_chat_created", "publish_chat_deleted",
+        "publish_chat_updated", "publish_message_created", "publish_message_deleted",
+        "publish_message_pinned", "publish_message_unpinned", "publish_message_updated",
+        "publish_messages_read", "publish_reaction_changed",
     ):
         monkeypatch.setattr(chat_service, name, recorder(name))
     return log
@@ -262,6 +263,37 @@ async def test_mark_read_summary_shows_deleted_marker(svc, events, make_user, ma
     assert last.is_read is False
     assert events[-1][0] == "publish_chat_updated"
     assert events[-1][2]["last_message_text"] == "Сообщение удалено"
+
+
+async def test_second_operator_reading_chat_does_not_clear_client_unread(
+    svc, make_user, make_chat, add_message,
+):
+    client = await make_user()
+    op_a = await make_user("operator")
+    op_b = await make_user("operator")
+    chat = await make_chat(client, "support")
+    client_msg = await add_message(chat, client, "Помогите")
+    op_msg = await add_message(chat, op_a, "Уже смотрим")
+
+    # Ответ оператора А не считается непрочитанным у оператора Б — только сообщение клиента
+    assert await svc.chat_repo.get_unread_count(chat.id, op_b.id, for_staff=True) == 1
+    assert await svc.chat_repo.get_unread_count(chat.id, client.id, for_staff=False) == 1
+
+    # Оператор Б открывает чат и помечает прочитанным
+    await svc.mark_read(chat.id, op_b.id)
+
+    # У операторов непрочитанных стало 0, а у клиента ответ оператора А всё ещё непрочитан!
+    assert await svc.chat_repo.get_unread_count(chat.id, op_b.id, for_staff=True) == 0
+    assert await svc.chat_repo.get_unread_count(chat.id, client.id, for_staff=False) == 1
+    msgs = {m.id: m for m in await svc.get_messages(chat.id, client.id, None, 10)}
+    assert msgs[client_msg.id].is_read is True
+    assert msgs[op_msg.id].is_read is False
+
+    # Клиент читает чат — теперь его счётчик 0, а сообщение оператора А помечено прочитанным
+    await svc.mark_read(chat.id, client.id)
+    assert await svc.chat_repo.get_unread_count(chat.id, client.id, for_staff=False) == 0
+    msgs_after = {m.id: m for m in await svc.get_messages(chat.id, client.id, None, 10)}
+    assert msgs_after[op_msg.id].is_read is True
 
 
 # --- реакции ---
@@ -547,6 +579,27 @@ async def test_operator_chat_detail(svc, make_user, make_chat, make_project, mak
     assert detail.user_name == "Клиент" and detail.last_message_text == "Вопрос" and detail.unread_count == 1
 
 
+async def test_user_chat_detail_returns_enriched_chat_and_checks_access(
+    svc, make_user, make_chat, make_project, make_cabinet, add_message,
+):
+    owner, stranger = await make_user(), await make_user()
+    operator = await make_user("operator")
+    project = await make_project(name="Север")
+    cabinet = await make_cabinet(project_id=project.id, admin_internal_name="ШУ-2")
+    chat = await make_chat(owner, "cabinet", cabinet_id=cabinet.id, project_id=project.id)
+    await add_message(chat, operator, "Готово")
+
+    detail = await svc.get_chat_detail(chat.id, owner.id)
+
+    assert detail.id == chat.id
+    assert detail.cabinet_name == "ШУ-2" and detail.project_name == "Север"
+    assert detail.last_message_text == "Готово" and detail.unread_count == 1
+    with pytest.raises(PermissionDeniedError):
+        await svc.get_chat_detail(chat.id, stranger.id)
+    with pytest.raises(NotFoundError):
+        await svc.get_chat_detail(999999, owner.id)
+
+
 async def test_operator_chat_detail_hides_notes_and_unknown(svc, make_user, make_chat):
     user, operator = await make_user(), await make_user("operator")
     notes = await make_chat(user, "notes")
@@ -596,6 +649,7 @@ async def test_user_deletes_own_chat_and_files_are_cleaned(
 
     assert await db_session.get(Chat, chat_id) is None
     assert len(cleanups) == 1
+    assert any(e[0] == "publish_chat_deleted" and e[1] == chat_id for e in events)
 
 
 async def test_delete_chat_restrictions(svc, cleanups, make_user, make_chat):
@@ -626,6 +680,8 @@ async def test_operator_delete_and_clear(svc, db_session, cleanups, make_user, m
         await db_session.refresh(m)
         assert m.deleted_at is not None and m.text is None
     assert await db_session.get(Chat, doomed_id) is None
+    assert any(e[0] == "publish_chat_cleared" and e[1] == chat.id for e in events)
+    assert any(e[0] == "publish_chat_deleted" and e[1] == doomed_id for e in events)
     for call in (svc.clear_chat_messages, svc.operator_delete_chat):
         with pytest.raises(NotFoundError):
             await call(999999)

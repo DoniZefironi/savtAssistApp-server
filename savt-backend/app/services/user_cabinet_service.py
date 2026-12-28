@@ -205,8 +205,8 @@ class UserCabinetService:
             .where(
                 Chat.user_id == user_id,
                 Chat.cabinet_id.in_(cabinet_ids),
-                Message.is_read == False,
-                Message.sender_id != user_id,
+                Message.sender_id != Chat.user_id,
+                Message.id > func.coalesce(Chat.user_last_read_message_id, 0),
                 Message.deleted_at.is_(None),
             )
             .group_by(Chat.cabinet_id)

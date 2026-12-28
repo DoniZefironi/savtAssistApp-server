@@ -112,6 +112,25 @@ async def publish_chat_created(
     )
 
 
+async def publish_chat_deleted(
+    chat_id: int,
+    *,
+    chat_owner_id: int | None = None,
+    is_notes: bool = False,
+) -> None:
+    envelope = {"type": "chat.deleted", "chat_id": chat_id, "data": {"id": chat_id}}
+    await event_bus.publish(f"chat:{chat_id}", envelope)
+    if not is_notes:
+        await event_bus.publish("operator_chats", envelope)
+    if chat_owner_id is not None:
+        await event_bus.publish(f"user_chats:{chat_owner_id}", envelope)
+
+
+async def publish_chat_cleared(chat_id: int, chat_summary: dict[str, Any]) -> None:
+    await _publish_chat_event(chat_id, "chat.cleared", {"id": chat_id})
+    await publish_chat_updated(chat_id, chat_summary)
+
+
 async def _publish_chat_list_event(
     event_type: str,
     chat_id: int,

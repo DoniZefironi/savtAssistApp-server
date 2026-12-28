@@ -168,6 +168,32 @@ async def test_chat_list_events_respect_channel_scope_and_hide_notes_from_operat
         await event_bus.unsubscribe("user_chats:9", user_q)
 
 
+async def test_chat_deleted_and_cleared_publish_to_expected_channels():
+    chat_q = await event_bus.subscribe("chat:12")
+    op_q = await event_bus.subscribe("operator_chats")
+    user_q = await event_bus.subscribe("user_chats:9")
+    try:
+        await realtime_events.publish_chat_cleared(12, {"id": 12, "user_id": 9, "chat_type": "support"})
+        await realtime_events.publish_chat_deleted(12, chat_owner_id=9, is_notes=False)
+        await realtime_events.publish_chat_deleted(13, chat_owner_id=9, is_notes=True)
+
+        def drain(q):
+            out = []
+            while not q.empty():
+                out.append(q.get_nowait())
+            return out
+
+        assert [e["type"] for e in drain(chat_q)] == ["chat.cleared", "chat.deleted"]
+        assert [(e["type"], e["chat_id"]) for e in drain(op_q)] == [("chat.updated", 12), ("chat.deleted", 12)]
+        assert [(e["type"], e["chat_id"]) for e in drain(user_q)] == [
+            ("chat.updated", 12), ("chat.deleted", 12), ("chat.deleted", 13),
+        ]
+    finally:
+        await event_bus.unsubscribe("chat:12", chat_q)
+        await event_bus.unsubscribe("operator_chats", op_q)
+        await event_bus.unsubscribe("user_chats:9", user_q)
+
+
 # --- SSE ---
 
 class _Request:

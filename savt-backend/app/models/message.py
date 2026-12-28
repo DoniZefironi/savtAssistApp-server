@@ -44,6 +44,7 @@ class Message(Base):
     
     __table_args__ = (
         Index("ix_messages_chat_created", "chat_id", "created_at"),
+        Index("ix_messages_chat_id_desc", "chat_id", sql_text("id DESC")),
         Index(
             "uq_messages_sender_client_token",
             "sender_id", "client_token",
