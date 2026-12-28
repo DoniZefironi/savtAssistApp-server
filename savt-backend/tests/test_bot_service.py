@@ -529,6 +529,23 @@ async def test_explicit_past_reference_recalls_previous_bot_answers_after_cooldo
     assert "ссылается на прошлую переписку" in call.system
 
 
+async def test_search_query_expands_industrial_slang_synonyms(
+    db_session, env, make_user, make_chat, say,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    text = "Какие частотники, ПЛК и бесперебойник стоят в этом шкафу?"
+    await say(chat, user, text)
+
+    await bot_service.handle_message(db_session, chat.id, text)
+
+    assert len(env.searched) == 1
+    assert "преобразователь частоты" in env.searched[0]
+    assert "программируемый логический контроллер" in env.searched[0]
+    assert "источник бесперебойного питания" in env.searched[0]
+    assert env.completions[0].messages[-1]["text"].endswith(f"Вопрос пользователя: {text}")
+
+
 # --- handle_message: решение проблемы ---
 
 async def test_thanks_resolve_an_open_problem(db_session, env, make_user, make_chat, say, bot_id):
