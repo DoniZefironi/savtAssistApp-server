@@ -312,28 +312,80 @@ class CabinetRepository(BaseRepository[Cabinet]):
     # шкаф (если есть), ОБЪЕДИНЁННЫЕ с теми, у кого прямое владение (UserCabinet,
     # см. app/models/user_cabinet.py). Пользователь, у которого есть оба пути
     # разом (не должно происходить после слияния, см. UserProjectService.add_by_qr,
-    # но на всякий случай), встречается в результате один раз
+    # но на всякий случай), встречается в результате один раз.
     async def list_users_with_access(self, cabinet_id: int) -> list[tuple[User, datetime]]:
+        rows = await self.list_users_with_access_detailed(
+            cabinet_id, sort_by="added_at", sort_order="asc",
+        )
+        return [(user, added_at) for user, added_at, _ in rows]
+
+    # Расширенный список пользователей с доступом к ШУ для админ-панели:
+    # возвращает источник доступа ("project" | "cabinet"), поддерживает поиск,
+    # фильтрацию и сортировку. Если пользователь дошёл обоими путями разом —
+    # считается "project" (точечно из ШУ его всё равно не убрать без выхода из проекта).
+    async def list_users_with_access_detailed(
+        self,
+        cabinet_id: int,
+        *,
+        search: str | None = None,
+        user_type: str | None = None,
+        access_source: str | None = None,
+        sort_by: str = "added_at",
+        sort_order: str = "desc",
+    ) -> list[tuple[User, datetime, str]]:
         cabinet = await self.get_by_id(cabinet_id)
         if cabinet is None:
             return []
-        by_user_id: dict[int, tuple[User, datetime]] = {}
+
+        user_conditions = []
+        if user_type:
+            user_conditions.append(User.user_type == user_type)
+        if search and search.strip():
+            def _word(word: str):
+                parts = [fuzzy_condition(word, User.full_name, User.phone)]
+                if word.isdigit():
+                    val = int(word)
+                    if val <= 2_147_483_647:
+                        parts.append(User.id == val)
+                return any_of(*parts)
+            user_conditions.append(words_condition(search.strip(), _word))
+
+        by_user_id: dict[int, tuple[User, datetime, str]] = {}
         if cabinet.project_id is not None:
             result = await self.session.execute(
                 select(User, UserProject.added_at)
                 .join(UserProject, UserProject.user_id == User.id)
-                .where(UserProject.project_id == cabinet.project_id)
+                .where(UserProject.project_id == cabinet.project_id, *user_conditions)
             )
             for user, added_at in result.all():
-                by_user_id[user.id] = (user, added_at)
-        result = await self.session.execute(
-            select(User, UserCabinet.added_at)
-            .join(UserCabinet, UserCabinet.user_id == User.id)
-            .where(UserCabinet.cabinet_id == cabinet_id)
-        )
-        for user, added_at in result.all():
-            by_user_id.setdefault(user.id, (user, added_at))
-        return sorted(by_user_id.values(), key=lambda row: row[1])
+                by_user_id[user.id] = (user, added_at, "project")
+        if access_source != "project":
+            result = await self.session.execute(
+                select(User, UserCabinet.added_at)
+                .join(UserCabinet, UserCabinet.user_id == User.id)
+                .where(UserCabinet.cabinet_id == cabinet_id, *user_conditions)
+            )
+            for user, added_at in result.all():
+                by_user_id.setdefault(user.id, (user, added_at, "cabinet"))
+
+        rows = list(by_user_id.values())
+        if access_source is not None:
+            rows = [r for r in rows if r[2] == access_source]
+
+        def _sort_val(row: tuple[User, datetime, str]):
+            user, added_at, _ = row
+            if sort_by == "full_name":
+                return user.full_name.lower() if user.full_name is not None else None
+            if sort_by == "phone":
+                return user.phone.lower() if user.phone is not None else None
+            return added_at
+
+        non_null = [r for r in rows if _sort_val(r) is not None]
+        nulls = [r for r in rows if _sort_val(r) is None]
+        non_null.sort(key=lambda r: r[0].id)
+        non_null.sort(key=_sort_val, reverse=(sort_order == "desc"))
+        nulls.sort(key=lambda r: r[0].id)
+        return non_null + nulls
 
 
 class UserCabinetRepository:

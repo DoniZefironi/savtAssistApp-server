@@ -319,13 +319,27 @@ class ProjectService:
     # Участники проекта — единственное место, где хранится доступ к шкафам
     # (Cabinet.project_id + членство здесь); на уровне отдельного шкафа
     # пользователей нет.
-    async def list_project_users(self, project_id: int) -> list["ProjectUserOut"]:
+    async def list_project_users(
+        self,
+        project_id: int,
+        *,
+        search: str | None = None,
+        user_type: str | None = None,
+        sort_by: str = "added_at",
+        sort_order: str = "desc",
+    ) -> list["ProjectUserOut"]:
         from app.schemas.admin_users import ProjectUserOut
 
         project = await self.repo.get_by_id(project_id)
         if project is None or project.deleted_at is not None:
             raise NotFoundError("Проект не найден")
-        rows = await self.user_project_repo.list_members(project_id)
+        rows = await self.user_project_repo.list_members(
+            project_id,
+            search=search,
+            user_type=user_type,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
         return [
             ProjectUserOut(
                 user_id=user.id,

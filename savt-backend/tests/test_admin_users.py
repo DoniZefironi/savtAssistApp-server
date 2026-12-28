@@ -313,6 +313,8 @@ async def test_cabinet_users_with_personal_names(
 
     by_id = {u.user_id: u for u in users}
     assert by_id[via_project.id].custom_name == "Главный ШУ"
+    assert by_id[via_project.id].access_source == "project"
     assert by_id[direct.id].custom_name == "Мой шкаф"
+    assert by_id[direct.id].access_source == "cabinet"
     with pytest.raises(NotFoundError):
         await svc.list_cabinet_users(987654)

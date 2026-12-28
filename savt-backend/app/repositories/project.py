@@ -13,7 +13,7 @@ from app.models.user import User
 from app.models.user_project import UserProject
 from app.repositories.base import BaseRepository
 from app.repositories.cabinet import cabinet_match_conditions
-from app.utils.db import fuzzy_condition, match_score
+from app.utils.db import any_of, fuzzy_condition, match_score, words_condition
 
 
 def project_year_expr():
@@ -449,11 +449,41 @@ class UserProjectRepository(BaseRepository[UserProject]):
 
     # Участники проекта вместе с самим пользователем — для админского списка
     # "участники проекта" (GET /admin/projects/{id}/users)
-    async def list_members(self, project_id: int) -> list[tuple[UserProject, User]]:
+    async def list_members(
+        self,
+        project_id: int,
+        *,
+        search: str | None = None,
+        user_type: str | None = None,
+        sort_by: str = "added_at",
+        sort_order: str = "desc",
+    ) -> list[tuple[UserProject, User]]:
+        conditions = [UserProject.project_id == project_id]
+        if user_type:
+            conditions.append(User.user_type == user_type)
+        if search and search.strip():
+            def _word(word: str):
+                parts = [fuzzy_condition(word, User.full_name, User.phone)]
+                if word.isdigit():
+                    val = int(word)
+                    if val <= 2_147_483_647:
+                        parts.append(User.id == val)
+                return any_of(*parts)
+            conditions.append(words_condition(search.strip(), _word))
+
+        if sort_by == "full_name":
+            col = func.lower(User.full_name)
+            primary = col.asc().nullslast() if sort_order == "asc" else col.desc().nullslast()
+        elif sort_by == "phone":
+            col = func.lower(User.phone)
+            primary = col.asc().nullslast() if sort_order == "asc" else col.desc().nullslast()
+        else:
+            primary = UserProject.added_at.asc() if sort_order == "asc" else UserProject.added_at.desc()
+
         result = await self.session.execute(
             select(UserProject, User)
             .join(User, User.id == UserProject.user_id)
-            .where(UserProject.project_id == project_id)
-            .order_by(UserProject.added_at)
+            .where(*conditions)
+            .order_by(primary, User.id.asc())
         )
         return result.all()

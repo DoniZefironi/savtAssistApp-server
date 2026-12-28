@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,10 +164,20 @@ async def delete_project(
 @router.get("/{project_id}/users", response_model=list[ProjectUserOut])
 async def list_project_users(
     project_id: int,
+    search: str | None = Query(None, min_length=1, max_length=200),
+    user_type: Literal["individual", "organization"] | None = Query(None),
+    sort_by: Literal["added_at", "full_name", "phone"] = Query("added_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
     session: AsyncSession = Depends(get_session),
 ):
-    return await ProjectService(session).list_project_users(project_id)
+    return await ProjectService(session).list_project_users(
+        project_id,
+        search=search,
+        user_type=user_type,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
 
 @router.post("/{project_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def add_user_to_project(

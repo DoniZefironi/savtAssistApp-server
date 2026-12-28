@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cabinet_photo import CabinetPhoto
@@ -6,6 +6,7 @@ from app.models.document import Document
 from app.models.document_access import DocumentAccess
 from app.models.document_request import DocumentRequest
 from app.models.document_tag import DocumentTag
+from app.models.tag import Tag
 from app.models.user import User
 from app.utils.db import any_of, fuzzy_condition, words_condition
 from app.utils.search_labels import REQUEST_STATUS, label_condition
@@ -45,6 +46,9 @@ class DocumentRepository:
         project_id: int | None = None,
         doc_type: str | None = None,
         requires_approval: bool | None = None,
+        is_internal: bool | None = None,
+        format: str | None = None,
+        search: str | None = None,
         tag_ids: list[int] | None = None,
         sort_by: str = "created_at",
         sort_order: str = "desc",
@@ -60,6 +64,33 @@ class DocumentRepository:
             conditions.append(Document.doc_type == doc_type)
         if requires_approval is not None:
             conditions.append(Document.requires_approval == requires_approval)
+        if is_internal is not None:
+            conditions.append(Document.is_internal.is_(is_internal))
+        if format == "pdf":
+            conditions.append(Document.mime_type.ilike("%pdf%"))
+        elif format == "image":
+            conditions.append(Document.mime_type.ilike("image/%"))
+        elif format == "other":
+            conditions.append(or_(
+                Document.mime_type.is_(None),
+                and_(
+                    ~Document.mime_type.ilike("%pdf%"),
+                    ~Document.mime_type.ilike("image/%"),
+                ),
+            ))
+        if search and search.strip():
+            def _doc_word(word: str):
+                tag_match_subq = (
+                    select(DocumentTag.document_id)
+                    .join(Tag, Tag.id == DocumentTag.tag_id)
+                    .where(fuzzy_condition(word, Tag.name))
+                    .scalar_subquery()
+                )
+                return any_of(
+                    fuzzy_condition(word, Document.title, Document.doc_type),
+                    Document.id.in_(tag_match_subq),
+                )
+            conditions.append(words_condition(search.strip(), _doc_word))
         if tag_ids:
             tag_subq = (
                 select(DocumentTag.document_id)
@@ -76,7 +107,7 @@ class DocumentRepository:
 
         sort_col = _sort_column(sort_by)
         order = sort_col.asc() if sort_order == "asc" else sort_col.desc()
-        stmt = select(Document).order_by(order)
+        stmt = select(Document).order_by(order, Document.id.desc())
         if conditions:
             stmt = stmt.where(*conditions)
         result = await self.session.execute(stmt.offset(offset).limit(limit))
@@ -210,6 +241,10 @@ class PhotoRepository:
         self,
         cabinet_id: int | None = None,
         project_id: int | None = None,
+        search: str | None = None,
+        has_caption: bool | None = None,
+        sort_by: str = "sort_order",
+        sort_order: str = "asc",
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[CabinetPhoto], int]:
@@ -220,13 +255,35 @@ class PhotoRepository:
             conditions.append(CabinetPhoto.project_id == project_id)
         elif cabinet_id is not None:
             conditions.append(CabinetPhoto.cabinet_id == cabinet_id)
+        if search and search.strip():
+            conditions.append(fuzzy_condition(search.strip(), CabinetPhoto.caption))
+        if has_caption is True:
+            conditions.append(and_(
+                CabinetPhoto.caption.isnot(None),
+                func.btrim(CabinetPhoto.caption) != "",
+            ))
+        elif has_caption is False:
+            conditions.append(or_(
+                CabinetPhoto.caption.is_(None),
+                func.btrim(CabinetPhoto.caption) == "",
+            ))
 
         count_stmt = select(func.count(CabinetPhoto.id))
         if conditions:
             count_stmt = count_stmt.where(*conditions)
         total = (await self.session.execute(count_stmt)).scalar() or 0
 
-        stmt = select(CabinetPhoto).order_by(CabinetPhoto.sort_order, CabinetPhoto.created_at)
+        sort_col = {
+            "sort_order": CabinetPhoto.sort_order,
+            "created_at": CabinetPhoto.created_at,
+            "caption": CabinetPhoto.caption,
+        }.get(sort_by, CabinetPhoto.sort_order)
+        if sort_by == "caption":
+            primary = sort_col.asc().nullslast() if sort_order == "asc" else sort_col.desc().nullslast()
+        else:
+            primary = sort_col.asc() if sort_order == "asc" else sort_col.desc()
+
+        stmt = select(CabinetPhoto).order_by(primary, CabinetPhoto.id.asc())
         if conditions:
             stmt = stmt.where(*conditions)
         result = await self.session.execute(stmt.offset(offset).limit(limit))

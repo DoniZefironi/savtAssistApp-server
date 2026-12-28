@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -270,7 +272,19 @@ async def remove_user_from_cabinet(
 @router.get("/admin/cabinets/{cabinet_id}/users", response_model=list[CabinetUserOut])
 async def list_cabinet_users(
     cabinet_id: int,
+    search: str | None = Query(None, min_length=1, max_length=200),
+    user_type: Literal["individual", "organization"] | None = Query(None),
+    access_source: Literal["project", "cabinet"] | None = Query(None),
+    sort_by: Literal["added_at", "full_name", "phone"] = Query("added_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
     session: AsyncSession = Depends(get_session),
 ):
-    return await AdminUserService(session).list_cabinet_users(cabinet_id)
+    return await AdminUserService(session).list_cabinet_users(
+        cabinet_id,
+        search=search,
+        user_type=user_type,
+        access_source=access_source,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )

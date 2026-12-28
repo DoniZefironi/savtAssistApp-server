@@ -110,6 +110,9 @@ class AdminDocumentService:
         project_id: int | None = None,
         doc_type: str | None = None,
         requires_approval: bool | None = None,
+        is_internal: bool | None = None,
+        format: str | None = None,
+        search: str | None = None,
         tag_ids: list[int] | None = None,
         sort_by: str = "created_at",
         sort_order: str = "desc",
@@ -121,6 +124,9 @@ class AdminDocumentService:
             project_id=project_id,
             doc_type=doc_type,
             requires_approval=requires_approval,
+            is_internal=is_internal,
+            format=format,
+            search=search,
             tag_ids=tag_ids,
             sort_by=sort_by,
             sort_order=sort_order,
@@ -176,12 +182,25 @@ class AdminDocumentService:
         return PhotoOut.model_validate(photo)
 
     async def list_photos(
-        self, cabinet_id: int | None, page: int = 1, size: int = 50,
+        self,
+        cabinet_id: int | None,
+        page: int = 1,
+        size: int = 50,
         project_id: int | None = None,
+        search: str | None = None,
+        has_caption: bool | None = None,
+        sort_by: str = "sort_order",
+        sort_order: str = "asc",
     ) -> PageOut[PhotoOut]:
         items, total = await self.photo_repo.list_all(
-            cabinet_id=cabinet_id, project_id=project_id,
-            offset=(page - 1) * size, limit=size,
+            cabinet_id=cabinet_id,
+            project_id=project_id,
+            search=search,
+            has_caption=has_caption,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            offset=(page - 1) * size,
+            limit=size,
         )
         return make_page([PhotoOut.model_validate(p) for p in items], total, page, size)
 

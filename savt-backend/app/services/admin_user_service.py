@@ -388,12 +388,28 @@ class AdminUserService:
     # он принадлежит (доступ выводится из проекта). Убрать конкретного
     # пользователя отсюда нельзя — см. ProjectService.remove_user_from_project,
     # убирает из проекта целиком, тем самым и из всех его шкафов разом.
-    async def list_cabinet_users(self, cabinet_id: int) -> list[CabinetUserOut]:
+    async def list_cabinet_users(
+        self,
+        cabinet_id: int,
+        *,
+        search: str | None = None,
+        user_type: str | None = None,
+        access_source: str | None = None,
+        sort_by: str = "added_at",
+        sort_order: str = "desc",
+    ) -> list[CabinetUserOut]:
         cabinet = await self.cabinet_repo.get_by_id(cabinet_id)
         if cabinet is None:
             raise NotFoundError("ШУ не найден")
-        rows = await self.cabinet_repo.list_users_with_access(cabinet_id)
-        settings_map = await self.settings_repo.get_map_for_cabinet(cabinet_id, [user.id for user, _ in rows])
+        rows = await self.cabinet_repo.list_users_with_access_detailed(
+            cabinet_id,
+            search=search,
+            user_type=user_type,
+            access_source=access_source,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        settings_map = await self.settings_repo.get_map_for_cabinet(cabinet_id, [user.id for user, _, _ in rows])
         return [
             CabinetUserOut(
                 user_id=user.id,
@@ -406,8 +422,9 @@ class AdminUserService:
                     else cabinet.admin_internal_name or cabinet.object_number
                 ),
                 added_at=added_at,
+                access_source=source,
             )
-            for user, added_at in rows
+            for user, added_at, source in rows
         ]
 
     # Отвязать ШУ, добавленный пользователем отдельно от проекта (UserCabinet).

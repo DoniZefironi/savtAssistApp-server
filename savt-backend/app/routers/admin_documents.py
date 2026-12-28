@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,9 +68,12 @@ async def list_documents(
     project_id: int | None = Query(None),
     doc_type: str | None = Query(None),
     requires_approval: bool | None = Query(None),
+    is_internal: bool | None = Query(None),
+    format: Literal["pdf", "image", "other"] | None = Query(None),
+    search: str | None = Query(None, min_length=1, max_length=200),
     tag_ids: list[int] = Query(default=[]),
-    sort_by: str = Query("created_at", pattern="^(title|doc_type|file_size_bytes|created_at)$"),
-    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+    sort_by: Literal["title", "doc_type", "file_size_bytes", "created_at"] = Query("created_at"),
+    sort_order: Literal["asc", "desc"] = Query("desc"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
@@ -76,7 +81,8 @@ async def list_documents(
 ):
     return await AdminDocumentService(session).list_documents(
         cabinet_id=cabinet_id, project_id=project_id, doc_type=doc_type,
-        requires_approval=requires_approval,
+        requires_approval=requires_approval, is_internal=is_internal,
+        format=format, search=search,
         tag_ids=tag_ids or None,
         sort_by=sort_by, sort_order=sort_order,
         page=page, size=size,
@@ -137,13 +143,20 @@ async def create_photo(
 async def list_photos(
     cabinet_id: int | None = Query(None),
     project_id: int | None = Query(None),
+    search: str | None = Query(None, min_length=1, max_length=200),
+    has_caption: bool | None = Query(None),
+    sort_by: Literal["sort_order", "created_at", "caption"] = Query("sort_order"),
+    sort_order: Literal["asc", "desc"] = Query("asc"),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
     session: AsyncSession = Depends(get_session),
 ):
     return await AdminDocumentService(session).list_photos(
-        cabinet_id=cabinet_id, project_id=project_id, page=page, size=size
+        cabinet_id=cabinet_id, project_id=project_id,
+        search=search, has_caption=has_caption,
+        sort_by=sort_by, sort_order=sort_order,
+        page=page, size=size,
     )
 
 @router.get("/admin/photos/{photo_id}/thumbnail", response_class=Response)

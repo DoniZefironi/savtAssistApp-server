@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.auth import _normalize_phone
@@ -127,6 +128,7 @@ class CabinetUserOut(BaseModel):
     user_type: str | None
     custom_name: str | None
     added_at: datetime
+    access_source: Literal["project", "cabinet"]
 
 
 class ProjectUserOut(BaseModel):
