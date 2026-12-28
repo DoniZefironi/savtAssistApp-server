@@ -27,9 +27,9 @@ def events(monkeypatch):
         return _publish
 
     for name in (
-        "publish_chat_updated", "publish_message_created", "publish_message_deleted",
-        "publish_message_pinned", "publish_message_unpinned", "publish_message_updated",
-        "publish_messages_read", "publish_reaction_changed",
+        "publish_chat_created", "publish_chat_updated", "publish_message_created",
+        "publish_message_deleted", "publish_message_pinned", "publish_message_unpinned",
+        "publish_message_updated", "publish_messages_read", "publish_reaction_changed",
     ):
         monkeypatch.setattr(chat_service, name, recorder(name))
     return log
@@ -100,11 +100,23 @@ async def test_edit_message(svc, events, make_user, make_chat, add_message):
     out = await svc.edit_message(chat.id, msg.id, user.id, "Новый")
 
     assert out.text == "Новый" and out.edited_at is not None
-    assert [e[0] for e in events] == ["publish_message_updated"]
+    assert [e[0] for e in events] == ["publish_message_updated", "publish_chat_updated"]
+    assert events[1][2]["last_message_text"] == "Новый"
     # имя отправителя есть и в ответе, и в событии: иначе у собеседника подпись
     # сообщения пропадала до перезагрузки чата
     assert user.full_name and out.sender_name == user.full_name
     assert user.full_name in str(events[0])
+
+
+async def test_edit_older_message_does_not_broadcast_chat_updated(svc, events, make_user, make_chat, add_message):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    older = await add_message(chat, user, "Первое")
+    await add_message(chat, user, "Последнее")
+
+    await svc.edit_message(chat.id, older.id, user.id, "Исправлено")
+
+    assert [e[0] for e in events] == ["publish_message_updated"]
 
 
 async def test_edit_message_restrictions(svc, make_user, make_chat, add_message):
@@ -136,7 +148,9 @@ async def test_delete_message(svc, events, db_session, make_user, make_chat, add
     await svc.delete_message(chat.id, msg.id, user.id)
 
     assert msg.deleted_at is not None and msg.text is None
-    assert events == [("publish_message_deleted", chat.id, msg.id)]
+    assert [e[0] for e in events] == ["publish_message_deleted", "publish_chat_updated"]
+    assert events[0] == ("publish_message_deleted", chat.id, msg.id)
+    assert events[1][2]["last_message_text"] is None
 
 
 async def test_delete_message_restrictions(svc, make_user, make_chat, add_message):
@@ -466,6 +480,27 @@ async def test_user_chat_list(svc, make_user, make_chat, add_message, make_cabin
     assert [r.chat_type for r in only_notes] == ["notes"]
     assert [r.id for r in archived_rows] == [archived.id]
     assert archived.id not in by_id
+
+
+async def test_attachment_only_last_message_shows_readable_preview(
+    svc, db_session, make_user, make_chat, add_message,
+):
+    user, operator = await make_user(), await make_user("operator")
+    chat = await make_chat(user, "support")
+    msg = await add_message(chat, user, None)
+    db_session.add(MessageAttachment(
+        message_id=msg.id, attachment_type="image", file_url="/static/p.jpg",
+        file_name="p.jpg", file_size_bytes=123, mime_type="image/jpeg",
+    ))
+    await db_session.flush()
+
+    user_row = {r.id: r for r in await svc.list_chats(user.id)}[chat.id]
+    op_row = {r.id: r for r in await svc.list_operator_chats(operator.id)}[chat.id]
+    detail = await svc.get_operator_chat_detail(chat.id, operator.id)
+
+    assert user_row.last_message_text == "Фото"
+    assert op_row.last_message_text == "Фото"
+    assert detail.last_message_text == "Фото"
 
 
 async def test_operator_list_hides_notes_and_shows_owner(svc, make_user, make_chat, add_message):

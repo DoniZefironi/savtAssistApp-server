@@ -25,8 +25,8 @@ def env(monkeypatch):
     e = SimpleNamespace(pushes=[], created=[], updated=[], completions=[], searched=[],
                         answer="Ответ бота", fail=False)
 
-    async def push(session, user_id, title, body, data=None, notification_type=None):
-        e.pushes.append(SimpleNamespace(user_id=user_id, title=title, body=body, type=notification_type))
+    def schedule_push(user_id, title, body, data=None, notification_type=None):
+        e.pushes.append(SimpleNamespace(user_id=user_id, title=title, body=body, data=data, type=notification_type))
 
     async def created(chat_id, payload):
         e.created.append(payload)
@@ -46,7 +46,7 @@ def env(monkeypatch):
         e.completions.append(SimpleNamespace(system=system, messages=messages))
         return e.answer
 
-    monkeypatch.setattr(push_service, "send_push", push)
+    monkeypatch.setattr(bot_service, "_schedule_push", schedule_push)
     monkeypatch.setattr(bot_service, "publish_message_created", created)
     monkeypatch.setattr(bot_service, "publish_chat_updated", updated)
     monkeypatch.setattr(bot_service.yandex_service, "embed_query", embed_query)
@@ -256,6 +256,37 @@ async def test_bot_message_is_stored_pushed_and_published(db_session, env, make_
     assert (push.user_id, push.title, push.type) == (user.id, "Ася", "chat_message") and len(push.body) == 100
     assert env.created[0]["sender_name"] == "Ася" and env.created[0]["text"] == msg.text
     assert env.updated[0]["last_message_text"] == msg.text
+
+
+async def test_bot_message_commits_and_publishes_before_scheduling_push(
+    db_session, make_user, make_chat, bot_id, monkeypatch,
+):
+    order: list[str] = []
+    real_commit = db_session.commit
+
+    async def tracked_commit():
+        await real_commit()
+        order.append("commit")
+
+    async def tracked_created(chat_id, payload):
+        order.append("message.created")
+
+    async def tracked_updated(chat_id, summary):
+        order.append("chat.updated")
+
+    def tracked_push(user_id, title, body, data=None, notification_type=None):
+        order.append("push")
+
+    monkeypatch.setattr(db_session, "commit", tracked_commit)
+    monkeypatch.setattr(bot_service, "publish_message_created", tracked_created)
+    monkeypatch.setattr(bot_service, "publish_chat_updated", tracked_updated)
+    monkeypatch.setattr(bot_service, "_schedule_push", tracked_push)
+
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    await bot_service._send_bot_message(db_session, chat, bot_id, "Готово")
+
+    assert order == ["commit", "message.created", "chat.updated", "push"]
 
 
 async def test_only_active_operators_and_admins_are_notified(db_session, env, make_user):

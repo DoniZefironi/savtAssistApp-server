@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.background import spawn
 from app.core.constants import BOT_USER_LOGIN as _BOT_USER_LOGIN
 from app.models.chat import Chat
 from app.models.embedding import Embedding
@@ -732,6 +733,31 @@ def _is_bare_operator_request(text: str) -> bool:
     return len(remaining) == 0
 
 
+def _schedule_push(
+    user_id: int,
+    title: str,
+    body: str,
+    data: dict | None = None,
+    notification_type: str | None = None,
+) -> None:
+    """Отправляет push в фоне в собственной сессии БД, чтобы задержка FCM
+    не тормозила доставку WS-событий и снятие индикатора печати бота."""
+    async def _task() -> None:
+        from app.database import AsyncSessionLocal
+        from app.services.push_service import send_push
+        async with AsyncSessionLocal() as push_session:
+            await send_push(
+                push_session,
+                user_id,
+                title,
+                body,
+                data=data,
+                notification_type=notification_type,
+            )
+
+    spawn(_task(), name=f"push:{notification_type or 'bot'}:u{user_id}")
+
+
 async def _send_bot_message(session: AsyncSession, chat: Chat, bot_user_id: int, text: str) -> None:
     msg = Message(
         chat_id=chat.id,
@@ -741,14 +767,11 @@ async def _send_bot_message(session: AsyncSession, chat: Chat, bot_user_id: int,
     )
     session.add(msg)
     chat.last_message_at = datetime.now(timezone.utc)
-    await session.flush()
+    # Коммитим ДО публикации в WebSocket и ДО отправки пуша:
+    # иначе клиент, получив пуш/событие и запросив GET /chats/{id}/messages,
+    # может не увидеть незакоммиченную строку, а пуш прилетит раньше сообщения.
+    await session.commit()
     await session.refresh(msg)
-    from app.services.push_service import send_push
-    await send_push(
-        session, chat.user_id, _BOT_NAME, _strip_markdown_for_preview(text)[:100],
-        {"chat_id": str(chat.id), "type": "chat_message"},
-        notification_type="chat_message",
-    )
 
     message_payload = {
         "id": msg.id,
@@ -767,26 +790,35 @@ async def _send_bot_message(session: AsyncSession, chat: Chat, bot_user_id: int,
     await publish_message_created(chat.id, message_payload)
     await publish_chat_updated(chat.id, chat_summary_dict(chat, msg.text))
 
+    _schedule_push(
+        chat.user_id,
+        _BOT_NAME,
+        _strip_markdown_for_preview(text)[:100],
+        {"chat_id": str(chat.id), "type": "chat_message"},
+        notification_type="chat_message",
+    )
+
 
 async def _notify_operators(
     session: AsyncSession, chat_id: int, title: str = "Запрос оператора", body: str | None = None
 ) -> None:
     from app.models.role import Role
     from app.models.user import User
-    from app.services.push_service import send_push
 
-    operators = (await session.execute(
-        select(User)
+    operator_ids = (await session.execute(
+        select(User.id)
         .join(Role, Role.id == User.role_id)
         .where(Role.name.in_(["operator", "admin"]), User.is_active == True)
     )).scalars().all()
 
-    for op in operators:
-        await send_push(
-            session, op.id,
+    push_body = body or f"Пользователь ожидает оператора в чате #{chat_id}"
+    push_data = {"chat_id": str(chat_id), "type": "operator_requested"}
+    for op_id in operator_ids:
+        _schedule_push(
+            op_id,
             title,
-            body or f"Пользователь ожидает оператора в чате #{chat_id}",
-            {"chat_id": str(chat_id), "type": "operator_requested"},
+            push_body,
+            push_data,
             # служебный сигнал операторам — настройками пользователя не выключается
             notification_type="operator_requested",
         )
@@ -814,7 +846,6 @@ async def _start_bot_down_intake(session: AsyncSession, chat: Chat, bot_user_id:
     await _send_bot_message(
         session, chat, bot_user_id, f"{_BOT_DOWN_INTRO}\n\n{_BOT_DOWN_QUESTIONS[0]}",
     )
-    await session.commit()
 
 
 async def _advance_bot_down_intake(session: AsyncSession, chat: Chat, bot_user_id: int) -> None:
@@ -822,7 +853,6 @@ async def _advance_bot_down_intake(session: AsyncSession, chat: Chat, bot_user_i
     if next_step <= len(_BOT_DOWN_QUESTIONS):
         chat.bot_down_intake_step = next_step
         await _send_bot_message(session, chat, bot_user_id, _BOT_DOWN_QUESTIONS[next_step - 1])
-        await session.commit()
         return
 
     # Ответ получен на все вопросы по очереди — теперь можно звать оператора,
@@ -834,7 +864,6 @@ async def _advance_bot_down_intake(session: AsyncSession, chat: Chat, bot_user_i
         session, chat, bot_user_id,
         "Спасибо! Передаю вас оператору со всей этой информацией. Ожидайте — скоро с вами свяжутся.",
     )
-    await session.commit()
     await _notify_operators(
         session, chat.id,
         title="Бот недоступен",
@@ -855,7 +884,6 @@ async def _resolve_if_thanked(
         session, chat, bot_user_id,
         "Рад, что удалось помочь! Если возникнут новые вопросы — обращайтесь.",
     )
-    await session.commit()
     return True
 
 
@@ -884,7 +912,6 @@ async def _answer_operator_offer(
             session, chat, bot_user_id,
             "Понял, передаю вас оператору. Ожидайте — скоро с вами свяжутся.",
         )
-        await session.commit()
         await _notify_operators(session, chat.id)
         return True
     if operator_answer == "refuse":
@@ -894,7 +921,6 @@ async def _answer_operator_offer(
             session, chat, bot_user_id,
             "Хорошо! Если возникнут вопросы — я здесь. Чем ещё могу помочь?",
         )
-        await session.commit()
         return True
     # неоднозначный ответ (не да, не нет) — трактуем как новое сообщение
     # (например, сразу новый вопрос) и идём в обычный цикл
@@ -927,7 +953,6 @@ async def _handle_operator_request(
                 session, chat, bot_user_id,
                 "Извините, может я всё-таки смогу вам помочь — задайте мне вопрос, и я обязательно постараюсь вам с ним помочь.",
             )
-            await session.commit()
             return True, False
         return False, True
 
@@ -938,7 +963,6 @@ async def _handle_operator_request(
         session, chat, bot_user_id,
         "Хорошо, передаю вас оператору. Ожидайте — скоро с вами свяжутся.",
     )
-    await session.commit()
     await _notify_operators(
         session, chat.id,
         title="Пользователь просит оператора",
@@ -1271,7 +1295,6 @@ async def _handle_urgent(session: AsyncSession, chat: Chat, bot_user_id: int, us
     chat.bot_active = False
     chat.bot_offered_operator = False
     await _send_bot_message(session, chat, bot_user_id, _URGENT_REPLY)
-    await session.commit()
     await _notify_operators(
         session, chat.id,
         title="СРОЧНО: возможна опасная ситуация",
@@ -1322,7 +1345,6 @@ async def check_rate_limit(session: AsyncSession, chat_id: int, text: str | None
     )).scalar_one_or_none()
     if last_bot_text != _THROTTLE_REPLY:
         await _send_bot_message(session, chat, bot_user_id, _THROTTLE_REPLY)
-        await session.commit()
     return False
 
 
@@ -1372,7 +1394,6 @@ async def handle_message(
     greeting = _greeting_reply(user_text)
     if greeting is not None:
         await _send_bot_message(session, chat, bot_user_id, greeting)
-        await session.commit()
         return
 
     try:
@@ -1394,9 +1415,8 @@ async def handle_message(
     # трактуется как согласие/отказ (см. _answer_operator_offer). Ответ, в котором
     # модель выдала свой промпт, пользователю не уходит — он приравнен к «не знаю»
     if _NO_ANSWER_MARKER in answer or _leaks_system_prompt(answer):
-        await _send_bot_message(session, chat, bot_user_id, _NO_ANSWER_REPLY)
         chat.bot_offered_operator = True
-        await session.commit()
+        await _send_bot_message(session, chat, bot_user_id, _NO_ANSWER_REPLY)
         return
 
     # Если исчерпаны попытки — тоже предлагаем оператора, по тому же флагу
@@ -1405,7 +1425,6 @@ async def handle_message(
         chat.bot_offered_operator = True
 
     await _send_bot_message(session, chat, bot_user_id, answer)
-    await session.commit()
 
 
 async def send_follow_up(session: AsyncSession) -> None:
@@ -1435,10 +1454,8 @@ async def send_follow_up(session: AsyncSession) -> None:
         return
 
     for chat in chats:
+        chat.follow_up_sent = True
         await _send_bot_message(
             session, chat, bot_user_id,
             "Здравствуйте! Удалось ли решить вашу проблему? Если нет — я готов помочь.",
         )
-        chat.follow_up_sent = True
-
-    await session.commit()

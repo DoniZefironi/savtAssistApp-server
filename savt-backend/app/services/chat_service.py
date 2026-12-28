@@ -16,6 +16,7 @@ from app.repositories.chat import (
 from app.services import typing_service
 from app.services.realtime_events import (
     publish_bot_typing,
+    publish_chat_created,
     publish_chat_updated,
     publish_message_created,
     publish_message_deleted,
@@ -43,6 +44,28 @@ logger = logging.getLogger(__name__)
 
 _BOT_CHAT_LOCKS: dict[int, asyncio.Lock] = {}
 _BOT_PENDING_COUNT: dict[int, int] = {}
+
+_ATTACHMENT_PREVIEW_LABELS: dict[str, str] = {
+    "image": "Фото",
+    "video": "Видео",
+    "voice": "Голосовое сообщение",
+    "document": "Файл",
+    "file": "Файл",
+    "location": "Геолокация",
+}
+
+
+def _message_preview_text(msg: Message | None, attachments: list | None = None) -> str | None:
+    if msg is None:
+        return None
+    if msg.deleted_at:
+        return "Сообщение удалено"
+    if msg.text:
+        return msg.text
+    if attachments:
+        att_type = getattr(attachments[0], "attachment_type", None)
+        return _ATTACHMENT_PREVIEW_LABELS.get(att_type or "", "Вложение")
+    return None
 
 
 def is_bot_thinking(chat_id: int) -> bool:
@@ -117,6 +140,7 @@ class ChatService:
         if chat is None:
             chat = await self.chat_repo.create(user_id, "project", project_id=project_id)
             await self.session.commit()
+            await publish_chat_created(chat.id, chat_summary_dict(chat))
         return _to_chat_out(chat)
 
     # Чат заявки на обслуживание — один на заявку, привязан к тому же ШУ или
@@ -199,6 +223,7 @@ class ChatService:
         chat_ids = [chat.id for chat, _, _, _ in rows]
         unread_counts = await self.chat_repo.get_unread_counts_batch(chat_ids, user_id)
         last_msgs = await self.msg_repo.get_last_messages_batch(chat_ids)
+        last_previews = await self._last_message_previews(last_msgs)
         sr_ids = [chat.service_request_id for chat, _, _, _ in rows if chat.service_request_id is not None]
         sr_map = await self._get_service_requests(sr_ids)
 
@@ -210,10 +235,7 @@ class ChatService:
                 cabinet_name = cabinet.admin_internal_name or cabinet.object_number
                 cabinet_object_number = cabinet.object_number
 
-            last_msg = last_msgs.get(chat.id)
-            last_text = None
-            if last_msg:
-                last_text = last_msg.text if not last_msg.deleted_at else "Сообщение удалено"
+            last_text = last_previews.get(chat.id)
 
             sr = sr_map.get(chat.service_request_id) if chat.service_request_id else None
 
@@ -254,6 +276,7 @@ class ChatService:
         chat_ids = [chat.id for chat, _, _, _, _ in rows]
         unread_counts = await self.chat_repo.get_unread_counts_batch(chat_ids, operator_id)
         last_msgs = await self.msg_repo.get_last_messages_batch(chat_ids)
+        last_previews = await self._last_message_previews(last_msgs)
         sr_ids = [chat.service_request_id for chat, _, _, _, _ in rows if chat.service_request_id is not None]
         sr_map = await self._get_service_requests(sr_ids)
 
@@ -265,8 +288,7 @@ class ChatService:
                 cabinet_name = cabinet.admin_internal_name or cabinet.object_number
                 cabinet_object_number = cabinet.object_number
 
-            last_msg = last_msgs.get(chat.id)
-            last_text = last_msg.text if last_msg else None
+            last_text = last_previews.get(chat.id)
             sr = sr_map.get(chat.service_request_id) if chat.service_request_id else None
 
             result.append(ChatListOut(
@@ -331,7 +353,12 @@ class ChatService:
         msgs = await self.msg_repo.get_messages(chat.id, limit=1)
         if msgs:
             last_msg, _ = msgs[0]
-            last_text = last_msg.text if not last_msg.deleted_at else "Сообщение удалено"
+            atts = (
+                (await self.msg_repo.get_attachments([last_msg.id])).get(last_msg.id, [])
+                if not last_msg.text and not last_msg.deleted_at
+                else None
+            )
+            last_text = _message_preview_text(last_msg, atts)
 
         sr = None
         if chat.service_request_id:
@@ -370,13 +397,38 @@ class ChatService:
         chat = await self._get_chat_or_403(chat_id, user_id)
         await self.chat_pin_repo.add(user_id, chat_id)
         await self.session.commit()
-        await publish_chat_updated(chat_id, chat_summary_dict(chat))
+        is_owner = user_id == chat.user_id
+        await publish_chat_updated(
+            chat_id,
+            chat_summary_dict(chat),
+            notify_operators=not is_owner,
+            notify_owner=is_owner,
+        )
 
     async def unpin_chat(self, chat_id: int, user_id: int) -> None:
         chat = await self._get_chat_or_403(chat_id, user_id)
         await self.chat_pin_repo.remove(user_id, chat_id)
         await self.session.commit()
-        await publish_chat_updated(chat_id, chat_summary_dict(chat))
+        is_owner = user_id == chat.user_id
+        await publish_chat_updated(
+            chat_id,
+            chat_summary_dict(chat),
+            notify_operators=not is_owner,
+            notify_owner=is_owner,
+        )
+
+    async def _last_message_previews(self, last_msgs: dict[int, Message]) -> dict[int, str | None]:
+        """Превью последних сообщений для списка чатов; вложения догружаются одним
+        батч-запросом только для тех сообщений, у которых нет текста."""
+        textless_ids = [
+            msg.id for msg in last_msgs.values()
+            if not msg.text and not msg.deleted_at
+        ]
+        atts_map = await self.msg_repo.get_attachments(textless_ids) if textless_ids else {}
+        return {
+            chat_id: _message_preview_text(msg, atts_map.get(msg.id))
+            for chat_id, msg in last_msgs.items()
+        }
 
     async def _get_service_requests(self, ids: list[int]) -> dict:
         if not ids:
@@ -394,6 +446,7 @@ class ChatService:
         if chat is None:
             chat = await self.chat_repo.create(user_id, "cabinet", cabinet_id)
             await self.session.commit()
+            await publish_chat_created(chat.id, chat_summary_dict(chat))
         return _to_chat_out(chat)
 
     async def send_message(
@@ -444,14 +497,15 @@ class ChatService:
 
         await typing_service.clear_typing(chat_id, sender_id)
         await publish_message_created(chat_id, result.model_dump(mode="json"))
-        await publish_chat_updated(chat_id, chat_summary_dict(chat, result.text))
+        preview = _message_preview_text(msg, result.attachments)
+        await publish_chat_updated(chat_id, chat_summary_dict(chat, preview))
 
         # sync_to_bitrix=False — для сообщений, которые сами пришли из Bitrix
         # (см. bitrix_webhook_service.py), иначе комментарий уйдёт туда же по кругу
         if sync_to_bitrix:
             self._mirror_to_bitrix(chat, sender, sender_id, data)
         if sender_id != chat.user_id:
-            await self._push_to_chat_owner(chat, sender, data)
+            self._schedule_push_to_chat_owner(chat, sender, data)
         self._schedule_bot_reply(chat, sender_id, data, message_id=msg.id)
 
         return result
@@ -506,15 +560,29 @@ class ChatService:
         ]
         sync_message_to_bitrix(chat.service_request_id, sender_name, data.text, attachment_urls)
 
-    # Push владельцу чата, когда пишет не он сам (оператор, админ)
-    async def _push_to_chat_owner(self, chat: Chat, sender, data: MessageCreateIn) -> None:
-        from app.services.push_service import send_push
-        await send_push(
-            self.session, chat.user_id, sender.full_name if sender else "Оператор",
-            (data.text or "Вложение")[:100],
-            {"chat_id": str(chat.id), "type": "chat_message"},
-            notification_type="chat_message",
-        )
+    # Push владельцу чата в фоне, когда пишет не он сам (оператор, админ) —
+    # чтобы сетевая задержка FCM не тормозила HTTP-ответ отправителю
+    @staticmethod
+    def _schedule_push_to_chat_owner(chat: Chat, sender, data: MessageCreateIn) -> None:
+        user_id = chat.user_id
+        chat_id = chat.id
+        title = sender.full_name if sender else "Оператор"
+        body = (data.text or "Вложение")[:100]
+
+        async def _task() -> None:
+            from app.database import AsyncSessionLocal
+            from app.services.push_service import send_push
+            async with AsyncSessionLocal() as push_session:
+                await send_push(
+                    push_session,
+                    user_id,
+                    title,
+                    body,
+                    {"chat_id": str(chat_id), "type": "chat_message"},
+                    notification_type="chat_message",
+                )
+
+        spawn(_task(), name=f"push:chat:{chat_id}:u{user_id}")
 
     # Бот отвечает только на сообщения владельца чата — не в личных заметках и
     # не в чатах заявок (там ведёт человек, при необходимости эскалируется в Bitrix)
@@ -599,13 +667,24 @@ class ChatService:
             msgs = await self.msg_repo.get_messages(chat_id, limit=1)
             if msgs:
                 last_msg, _ = msgs[0]
-                last_text = last_msg.text if not last_msg.deleted_at else "Сообщение удалено"
-            await publish_chat_updated(chat_id, chat_summary_dict(chat, last_text))
+                atts = (
+                    (await self.msg_repo.get_attachments([last_msg.id])).get(last_msg.id, [])
+                    if not last_msg.text and not last_msg.deleted_at
+                    else None
+                )
+                last_text = _message_preview_text(last_msg, atts)
+            is_owner = user_id == chat.user_id
+            await publish_chat_updated(
+                chat_id,
+                chat_summary_dict(chat, last_text),
+                notify_operators=not is_owner,
+                notify_owner=is_owner,
+            )
 
     async def edit_message(
         self, chat_id: int, msg_id: int, user_id: int, text: str
     ) -> MessageOut:
-        await self._get_chat_or_403(chat_id, user_id)
+        chat = await self._get_chat_or_403(chat_id, user_id)
         msg = await self.msg_repo.get_by_id(msg_id)
         if msg is None or msg.chat_id != chat_id:
             raise NotFoundError("Сообщение не найдено")
@@ -619,6 +698,11 @@ class ChatService:
         # Править можно только своё сообщение, так что отправитель — сам редактирующий
         result = await self._build_message_out(msg, await self._get_user(user_id))
         await publish_message_updated(chat_id, result.model_dump(mode="json"))
+        # Если отредактировали последнее видимое сообщение — обновляем превью в списке чатов
+        latest = (await self.msg_repo.get_last_messages_batch([chat_id])).get(chat_id)
+        if latest is not None and latest.id == msg.id:
+            preview = _message_preview_text(msg, result.attachments)
+            await publish_chat_updated(chat_id, chat_summary_dict(chat, preview))
         return result
 
     async def delete_message(self, chat_id: int, msg_id: int, user_id: int) -> None:
@@ -634,6 +718,12 @@ class ChatService:
         msg.text = None
         await self.session.commit()
         await publish_message_deleted(chat_id, msg_id)
+        # Если удалили самое свежее сообщение (после удаления нет более нового живого),
+        # обновляем превью в списке чатов на новое последнее сообщение (или None)
+        latest = (await self.msg_repo.get_last_messages_batch([chat_id])).get(chat_id)
+        if latest is None or msg_id > latest.id:
+            previews = await self._last_message_previews({chat_id: latest} if latest else {})
+            await publish_chat_updated(chat_id, chat_summary_dict(chat, previews.get(chat_id)))
 
     # Массовое удаление одним запросом вместо N по одному — цикл из отдельных
     # DELETE на каждое сообщение упирался в общий rate-limit (200/minute, см.
@@ -663,6 +753,11 @@ class ChatService:
         await self.session.commit()
         for msg_id in deleted_ids:
             await publish_message_deleted(chat_id, msg_id)
+        if deleted_ids:
+            latest = (await self.msg_repo.get_last_messages_batch([chat_id])).get(chat_id)
+            if latest is None or max(deleted_ids) > latest.id:
+                previews = await self._last_message_previews({chat_id: latest} if latest else {})
+                await publish_chat_updated(chat_id, chat_summary_dict(chat, previews.get(chat_id)))
         return deleted_ids
 
     async def add_reaction(
@@ -860,20 +955,25 @@ class ChatService:
     async def search_messages_global(
         self, query: str, page: int, size: int
     ) -> object:
+        from sqlalchemy import select
+        from app.models.cabinets import Cabinet
         from app.schemas.pagination import make_page
-        from app.repositories.cabinet import CabinetRepository
         offset = (page - 1) * size
         rows, total = await self.msg_repo.search_global(query, offset, size)
-        cab_cache: dict[int, str | None] = {}
+        msg_ids = [msg.id for msg, _, _ in rows]
+        atts_map = await self.msg_repo.get_attachments(msg_ids) if msg_ids else {}
+        cab_ids = list({chat.cabinet_id for _, _, chat in rows if chat.cabinet_id is not None})
+        cab_map: dict[int, str | None] = {}
+        if cab_ids:
+            cab_rows = (await self.session.execute(
+                select(Cabinet.id, Cabinet.object_number).where(Cabinet.id.in_(cab_ids))
+            )).all()
+            cab_map = {cid: obj_num for cid, obj_num in cab_rows}
+
         items: list[MessageSearchOut] = []
         for msg, sender, chat in rows:
-            cab_obj_num: str | None = None
-            if chat.cabinet_id:
-                if chat.cabinet_id not in cab_cache:
-                    cab = await CabinetRepository(self.session).get_by_id(chat.cabinet_id)
-                    cab_cache[chat.cabinet_id] = cab.object_number if cab else None
-                cab_obj_num = cab_cache[chat.cabinet_id]
-            atts = (await self.msg_repo.get_attachments([msg.id])).get(msg.id, [])
+            cab_obj_num = cab_map.get(chat.cabinet_id) if chat.cabinet_id else None
+            atts = atts_map.get(msg.id, [])
             items.append(MessageSearchOut(
                 id=msg.id,
                 chat_id=chat.id,

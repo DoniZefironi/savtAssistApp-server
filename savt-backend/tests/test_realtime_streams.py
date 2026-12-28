@@ -125,6 +125,49 @@ async def test_slow_subscriber_loses_events_instead_of_blocking_others():
     assert _subscribers("burst") == 0
 
 
+async def test_event_bus_tracks_multi_connection_user_presence():
+    q1 = await event_bus.subscribe("chat:55", user_id=10)
+    q2 = await event_bus.subscribe("chat:55", user_id=10)
+    assert event_bus.is_user_subscribed("chat:55", 10) is True
+    assert event_bus.is_user_subscribed("chat:55", 11) is False
+
+    await event_bus.unsubscribe("chat:55", q1)
+    assert event_bus.is_user_subscribed("chat:55", 10) is True
+
+    await event_bus.unsubscribe("chat:55", q2)
+    assert event_bus.is_user_subscribed("chat:55", 10) is False
+
+
+async def test_chat_list_events_respect_channel_scope_and_hide_notes_from_operators():
+    op_q = await event_bus.subscribe("operator_chats")
+    user_q = await event_bus.subscribe("user_chats:9")
+    try:
+        await realtime_events.publish_chat_updated(
+            1, {"id": 1, "user_id": 9, "chat_type": "notes", "last_message_text": "Секрет"},
+        )
+        await realtime_events.publish_chat_updated(
+            2, {"id": 2, "user_id": 9, "chat_type": "support"},
+            notify_operators=False, notify_owner=True,
+        )
+        await realtime_events.publish_chat_updated(
+            3, {"id": 3, "user_id": 9, "chat_type": "support"},
+            notify_operators=True, notify_owner=False,
+        )
+
+        op_events = []
+        while not op_q.empty():
+            op_events.append(op_q.get_nowait())
+        user_events_list = []
+        while not user_q.empty():
+            user_events_list.append(user_q.get_nowait())
+
+        assert [e["chat_id"] for e in op_events] == [3]
+        assert [e["chat_id"] for e in user_events_list] == [1, 2]
+    finally:
+        await event_bus.unsubscribe("operator_chats", op_q)
+        await event_bus.unsubscribe("user_chats:9", user_q)
+
+
 # --- SSE ---
 
 class _Request:

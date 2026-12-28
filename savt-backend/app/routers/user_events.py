@@ -59,7 +59,7 @@ async def _ws_stream(
     on_disconnect: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     await websocket.accept()
-    queue = await event_bus.subscribe(channel)
+    queue = await event_bus.subscribe(channel, user_id=user_id)
 
     async def _sender() -> None:
         await websocket.send_text(json.dumps({"type": "connected"}))

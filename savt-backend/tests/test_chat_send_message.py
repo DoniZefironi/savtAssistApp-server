@@ -271,6 +271,8 @@ async def test_operator_message_pushes_the_owner(db_session, make_user, make_cha
 
     await send(db_session, chat, operator, text_msg("Я" * 300))
 
+    assert env.pushes == []  # push уходит в фоне, не блокируя ответ оператора
+    await env.run_background()
     [push] = env.pushes
     assert push["user_id"] == owner.id and push["title"] == "Оператор Олег"
     assert push["body"] == "Я" * 100
@@ -284,8 +286,11 @@ async def test_attachment_only_message_pushes_a_placeholder(db_session, make_use
     chat = await make_chat(owner, chat_type="support", bot_active=False)
 
     await send(db_session, chat, operator, MessageCreateIn(attachments=[file_att()]))
+    await env.run_background()
 
     assert env.pushes[0]["body"] == "Вложение"
+    assert env.events[-1][0] == "chat.updated"
+    assert env.events[-1][2]["last_message_text"] == "Файл"
 
 
 async def test_owner_message_does_not_push_the_owner(db_session, make_user, make_chat, env):
@@ -293,6 +298,7 @@ async def test_owner_message_does_not_push_the_owner(db_session, make_user, make
     chat = await make_chat(owner, chat_type="support", bot_active=False)
 
     await send(db_session, chat, owner, text_msg())
+    await env.run_background()
 
     assert env.pushes == []
 

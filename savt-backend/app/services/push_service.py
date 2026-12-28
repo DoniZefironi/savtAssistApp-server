@@ -6,6 +6,7 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.event_bus import event_bus
 from app.core.firebase import is_firebase_ready
 from app.models.device_token import DeviceToken
 from app.models.notification_settings import NotificationSettings
@@ -60,6 +61,16 @@ async def send_push(
 ) -> None:
     if not is_firebase_ready():
         return
+
+    # Если пользователь прямо сейчас подключён к WS/SSE этого чата, сообщение
+    # уже уходит в открытый экран — дублировать его системным пушом не нужно.
+    if notification_type == "chat_message" and data and data.get("chat_id") is not None:
+        if event_bus.is_user_subscribed(f"chat:{data['chat_id']}", user_id):
+            logger.debug(
+                "Push пропущен: пользователь %s сейчас в чате #%s",
+                user_id, data["chat_id"],
+            )
+            return
 
     if not await _is_allowed(session, user_id, notification_type):
         return

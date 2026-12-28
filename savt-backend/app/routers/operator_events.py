@@ -75,7 +75,7 @@ async def _sse_stream(
     initial_events: list[dict] | None = None,
     on_disconnect: Callable[[], Awaitable[None]] | None = None,
 ):
-    queue = await event_bus.subscribe(channel)
+    queue = await event_bus.subscribe(channel, user_id=user_id)
     last_check = time.monotonic()
     try:
         yield _format_event({"type": "connected"})
