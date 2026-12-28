@@ -416,13 +416,15 @@ async def test_follow_up_includes_cached_photo_notes_from_previous_turn(
     )
     db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений."))
     await db_session.flush()
-    await say(chat, user, "так а в какое поле задать значение")
+    await say(chat, user, "а какое значение могу задать?")
 
-    await bot_service.handle_message(db_session, chat.id, "так а в какое поле задать значение")
+    await bot_service.handle_message(db_session, chat.id, "а какое значение могу задать?")
 
     first_user_msg = env.completions[0].messages[0]
     assert first_user_msg["role"] == "user"
     assert "тайм-аут контроля высокого напряжения" in first_user_msg["text"]
+    assert env.searched == ["где задать время аварии? а какое значение могу задать?"]
+    assert "Это продолжение диалога" in env.completions[0].system
 
 
 async def test_push_preview_strips_markdown_markers(db_session, env, make_user, make_chat, bot_id):
@@ -436,6 +438,95 @@ async def test_push_preview_strips_markdown_markers(db_session, env, make_user, 
     assert "**" not in env.pushes[0].body
     assert ">" not in env.pushes[0].body
     assert "«тайм-аут»" in env.pushes[0].body
+
+
+async def test_pure_greeting_replies_instantly_without_calling_llm(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    old = datetime.now(timezone.utc) - timedelta(days=4)
+    db_session.add(Message(chat_id=chat.id, sender_id=user.id, text="где задать время аварии", created_at=old))
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений.", created_at=old))
+    await db_session.flush()
+    await say(chat, user, "привет")
+
+    await bot_service.handle_message(db_session, chat.id, "привет")
+
+    assert env.completions == [] and env.searched == []
+    assert (await _bot_texts(db_session, chat, bot_id))[-1].startswith("Здравствуйте!")
+
+
+async def test_cooldown_drops_unrelated_old_history_after_4_hours(
+    db_session, env, make_user, make_chat, say, bot_id, monkeypatch,
+):
+    bot_service._HISTORY_EMBED_CACHE.clear()
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    old = datetime.now(timezone.utc) - timedelta(hours=5)
+    db_session.add(Message(chat_id=chat.id, sender_id=user.id, text="где задать время аварии", created_at=old))
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений.", created_at=old))
+    await db_session.flush()
+
+    # Разные ортогональные векторы -> темы не похожи, старая история не должна подтягиваться
+    async def orthogonal_embed(text):
+        env.searched.append(text)
+        return _vec(1.0, 0.0) if "гарант" in text.lower() else _vec(0.0, 1.0)
+
+    monkeypatch.setattr(bot_service.yandex_service, "embed_query", orthogonal_embed)
+    await say(chat, user, "Какая гарантия на шкаф?")
+
+    await bot_service.handle_message(db_session, chat.id, "Какая гарантия на шкаф?")
+
+    [call] = env.completions
+    assert len(call.messages) == 1
+    assert "контроля напряжений" not in call.messages[0]["text"]
+
+
+async def test_cooldown_recalls_semantically_similar_old_question(
+    db_session, env, make_user, make_chat, say, bot_id, monkeypatch,
+):
+    bot_service._HISTORY_EMBED_CACHE.clear()
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    old = datetime.now(timezone.utc) - timedelta(hours=6)
+    db_session.add(Message(chat_id=chat.id, sender_id=user.id, text="Как настроить время аварии напряжения?", created_at=old))
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений.", created_at=old))
+    db_session.add(Message(chat_id=chat.id, sender_id=user.id, text="Какой срок гарантии на шкаф?", created_at=old + timedelta(minutes=1)))
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="Гарантия 24 месяца.", created_at=old + timedelta(minutes=1)))
+    await db_session.flush()
+
+    async def topic_embed(text):
+        env.searched.append(text)
+        return _vec(1.0, 0.0) if "напряж" in text.lower() or "авари" in text.lower() else _vec(0.0, 1.0)
+
+    monkeypatch.setattr(bot_service.yandex_service, "embed_query", topic_embed)
+    await say(chat, user, "Подскажите по уставке аварии напряжения")
+
+    await bot_service.handle_message(db_session, chat.id, "Подскажите по уставке аварии напряжения")
+
+    [call] = env.completions
+    history_texts = [m["text"] for m in call.messages[:-1]]
+    assert any("контроля напряжений" in t for t in history_texts)
+    assert not any("Гарантия 24 месяца" in t for t in history_texts)
+
+
+async def test_explicit_past_reference_recalls_previous_bot_answers_after_cooldown(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    old = datetime.now(timezone.utc) - timedelta(days=3)
+    db_session.add(Message(chat_id=chat.id, sender_id=user.id, text="Где задать время аварии?", created_at=old))
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text="В окне контроля напряжений.", created_at=old))
+    await db_session.flush()
+    await say(chat, user, "Ты раньше отвечала про время аварии, напомни")
+
+    await bot_service.handle_message(db_session, chat.id, "Ты раньше отвечала про время аварии, напомни")
+
+    [call] = env.completions
+    assert any("контроля напряжений" in m["text"] for m in call.messages[:-1])
+    assert "ссылается на прошлую переписку" in call.system
 
 
 # --- handle_message: решение проблемы ---

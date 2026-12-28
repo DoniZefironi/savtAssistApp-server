@@ -1,5 +1,6 @@
 from collections import OrderedDict
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +25,18 @@ logger = logging.getLogger(__name__)
 _MESSAGE_PHOTO_NOTES: OrderedDict[int, str] = OrderedDict()
 _PHOTO_CACHE_MAX = 500
 _HISTORY_PHOTO_LIMIT = 2
+
+# Кэш эмбеддингов прошлых сообщений пользователя для семантического поиска
+# похожих вопросов после «остывания» диалога (ключ: (knowledge_index, message.id))
+_HISTORY_EMBED_CACHE: OrderedDict[tuple[str, int], list[float]] = OrderedDict()
+_HISTORY_EMBED_CACHE_MAX = 1000
+
+_DIALOG_COOLDOWN = timedelta(hours=4)
+_SEARCH_CONTEXT_WINDOW = timedelta(hours=1)
+_HISTORY_RECALL_SCAN_LIMIT = 50
+_HISTORY_RECALL_MAX_EXCHANGES = 10
+_HISTORY_RECALL_TOP_K = 2
+_PAST_REF_HISTORY_LIMIT = 16
 
 
 def remember_message_photo_notes(message_id: int, photo_blocks: list[str]) -> None:
@@ -90,7 +103,9 @@ _SYSTEM_PROMPT = """Ты — помощник Ася, виртуальный а�
 - Никогда не начинай ответ с приветствия ("Здравствуйте", "Добрый день", "Добрый вечер" и подобных) — диалог уже идёт, приветствие было в начале.
 - Если в контексте есть важный норматив, цифра или формулировка, подтверждающая твой ответ, — можешь добавить её в конце в формате:
   > "цитата (1–2 предложения)"
-  На короткие уточняющие реплики и очевидные вопросы по фото цитату добавлять не нужно. Если подходящей цитаты нет — не добавляй блок цитаты."""
+  На короткие уточняющие реплики и очевидные вопросы по фото цитату добавлять не нужно. Если подходящей цитаты нет — не добавляй блок цитаты.
+- ВАЖНО ДЛЯ ПРОДОЛЖЕНИЯ ДИАЛОГА: если пользователь задаёт короткий уточняющий вопрос («какое значение могу задать?», «от скольки до скольки?», «в какое именно поле?», «что нажать?»), отвечай КРАТКО (1–4 предложения) и ТОЛЬКО по этому уточнению. Не переписывай заново списки всех окон и полей из контекста, которые ты уже называла или о которых не спрашивали. Если конкретного числа, диапазона или рекомендованной уставки нет в документации и на фото — прямо так и скажи в 1–2 предложениях («В руководстве конкретный диапазон или рекомендуемое значение не указаны…»), не подменяя ответ повторным перечислением всех полей.
+- Если пользователь написал короткую вводную реплику без самого вопроса (например, «хочу уточнить», «есть один момент», «подскажите пожалуйста»), НЕ вываливай текст из базы знаний — просто коротко (1–2 предложения) спроси, чем именно помочь."""
 
 # Разбор ответа пользователя идёт по СЛОВАМ, а не по вхождению подстроки:
 # поиск подстроки (`keyword in text.lower()`) давал бы ложные срабатывания —
@@ -98,7 +113,7 @@ _SYSTEM_PROMPT = """Ты — помощник Ася, виртуальный а�
 # жалоба опознавалась бы как благодарность, и бот закрыл бы проблему как
 # решённую. "ок" находилось бы внутри "блок", "около", "ток"; "нет" — внутри
 # "интернет".
-_WORD_RE = re.compile(r"[a-zа-я0-9]+")
+_WORD_RE = re.compile(r"[a-zа-яіў0-9]+")
 
 # "вызываааааай", "нееееет", "спасибооо" — растянутое написание для эмоции
 # (обычное дело в разговорном чате) не совпадает по строке ни с одним словом
@@ -168,6 +183,89 @@ _OPERATOR_REQUEST_FILLER_WORDS = _EXPLICIT_OPERATOR_WORDS | {
     "пожалуйста", "ай", "ой", "эй", "мне", "меня", "тогда", "ну", "просто",
     "прямо", "срочно", "сейчас", "быстро", "точно", "уже",
 }
+
+# Приветствия и пустые обращения без вопроса и без фото: бот отвечает сразу
+# короткой фразой без поиска по базе знаний и без пробуждения GPU.
+_RU_GREETING_TRIGGERS = {
+    "привет", "приветик", "приветики", "приветствую", "здравствуй",
+    "здравствуйте", "здрасте", "здрасьте", "здрасти", "дратути", "здравия",
+    "добрый", "доброе", "доброго", "добрая", "доброй",
+    "хай", "хей", "хелло", "хеллоу", "хэллоу", "hello", "hi", "hey",
+    "ку", "йо", "йоу", "салют", "алло", "ало", "прием", "ау",
+    "ася", "ась", "асечка", "бот", "ботик", "помощник", "ассистент",
+}
+_BY_GREETING_TRIGGERS = {
+    "вітаю", "прывітанне", "прывет", "добры", "добрай", "добрага",
+    "раніцы", "дзень", "вечар", "ночы",
+}
+_BY_GREETING_MARKERS = _BY_GREETING_TRIGGERS | {
+    "дапамажы", "дапамажыце", "пытанне", "падкажы", "падкажыце", "ці",
+    "есць", "калі", "ласка",
+}
+_GREETING_FILLER_WORDS = (
+    _RU_GREETING_TRIGGERS
+    | _BY_GREETING_MARKERS
+    | {
+        "утро", "утра", "день", "дня", "вечер", "вечера", "ночи", "ночь",
+        "времени", "суток", "всем", "вам", "тебе", "тебя", "тут", "здесь",
+        "месте", "на", "связи", "живой", "живая", "работаешь", "слушаешь",
+        "ты", "вы", "я", "у", "меня", "есть", "один", "небольшой",
+        "вопрос", "вопросик", "нужна", "нужен", "помощь", "помоги",
+        "помогите", "подскажи", "подскажите", "можешь", "можете",
+        "сможешь", "сможете", "помочь", "подсказать", "пожалуйста",
+        "плиз", "слушай", "слушайте", "скажи", "скажите", "эй", "ну",
+        "и", "а", "да", "кто", "нибудь", "тута", "часу", "желаю",
+        "как", "дела", "поживаешь", "туточки",
+    }
+)
+_BARE_CONTACT_PHRASES = (
+    ("есть", "вопрос"), ("есть", "вопросик"), ("нужна", "помощь"),
+    ("ты", "тут"), ("вы", "тут"), ("ты", "здесь"), ("вы", "здесь"),
+    ("на", "связи"), ("есть", "кто"), ("кто", "тут"), ("кто", "здесь"),
+    ("можешь", "помочь"), ("можете", "помочь"),
+    ("сможешь", "помочь"), ("сможете", "помочь"),
+    ("помоги",), ("помогите",), ("подскажи",), ("подскажите",),
+    ("дапамажы",), ("дапамажыце",), ("падкажы",), ("падкажыце",),
+)
+_GREETING_REPLY_RU = "Здравствуйте! Чем могу помочь? Опишите ваш вопрос или пришлите фото экрана ШУ."
+_GREETING_REPLY_BY = "Вітаю! Чым магу дапамагчы? Напішыце ваша пытанне або дашліце фота экрана ШУ."
+
+# Явные ссылки пользователя на более раннюю переписку и прошлые ответы бота
+_PAST_HISTORY_REF_RE = re.compile(
+    r"(?:"
+    r"(?:раньше|ранее|раней|вчера|учора|до\s+этого|в\s+прошл\w+\s+раз|у\s+мінулы\s+раз)"
+    r"[\s,]{0,25}(?:ты|вы|бот|ася|мы|отвеч\w*|писал\w*|говор\w*|советов\w*|обсужд\w*|спрашива\w*|упомина\w*|указыва\w*|рассказ\w*)"
+    r"|(?:ты|вы|бот|ася)\s+(?:уже\s+)?(?:раньше|ранее|раней|вчера|выше|прошл\w+|когда-то)?[\s,]{0,15}"
+    r"(?:отвечал\w*|писал\w*|говорил\w*|советовал\w*|упоминал\w*|указывал\w*|рассказывал\w*)"
+    r"|(?:отвечал\w*|писал\w*|говорил\w*|обсуждал\w*|смотрел\w*|сообщени\w*)\s+выше"
+    r"|выше\s+(?:ты|вы|бот|ася|уже|писал\w*|отвечал\w*|говорил\w*|обсуждал\w*|было)"
+    r"|(?:прошл\w+|предыдущ\w+|ранн\w+)\s+(?:ответ\w*|сообщени\w*|диалог\w*|разговор\w*|вопрос\w*)"
+    r"|помни(?:шь|те)|в\s+переписк\w*|в\s+истори\w+\s+(?:чата|переписк)|верн[её]мся\s+к|вернуться\s+к"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _greeting_reply(user_text: str) -> str | None:
+    """Короткий мгновенный ответ на чистое приветствие / проверку связи без фото и без вопроса."""
+    if _PHOTO_BLOCK_RE.search(user_text):
+        return None
+    tokens = _tokens(user_text)
+    if not tokens or len(tokens) > 8:
+        return None
+    if not all(t in _GREETING_FILLER_WORDS for t in tokens):
+        return None
+    has_trigger = any(t in _RU_GREETING_TRIGGERS or t in _BY_GREETING_TRIGGERS for t in tokens)
+    if not has_trigger and not any(_has_phrase(tokens, phrase) for phrase in _BARE_CONTACT_PHRASES):
+        return None
+    if any(t in _BY_GREETING_MARKERS for t in tokens):
+        return _GREETING_REPLY_BY
+    return _GREETING_REPLY_RU
+
+
+def _refers_to_past_history(text: str) -> bool:
+    """True, если пользователь явно ссылается на прошлые ответы бота или более ранний разговор."""
+    return bool(_PAST_HISTORY_REF_RE.search(text))
 
 
 def _tokens(text: str) -> list[str]:
@@ -847,20 +945,144 @@ async def _handle_operator_request(
     return True, False
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _split_history_by_cooldown(
+    history: list[Message],
+    cooldown: timedelta = _DIALOG_COOLDOWN,
+) -> tuple[list[Message], list[Message]]:
+    """Делит историю до текущего сообщения на (older_history, recent_session) по разрыву > cooldown."""
+    if len(history) <= 1:
+        return [], []
+    prior = history[:-1]
+    prev_ts = _as_utc(history[-1].created_at)
+    if prev_ts is None:
+        return [], prior
+
+    split_idx = len(prior)
+    for i in range(len(prior) - 1, -1, -1):
+        msg_ts = _as_utc(prior[i].created_at)
+        if msg_ts is None:
+            split_idx = i
+            continue
+        if prev_ts - msg_ts > cooldown:
+            break
+        split_idx = i
+        prev_ts = msg_ts
+    return prior[:split_idx], prior[split_idx:]
+
+
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b) or not a:
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def _history_similarity_threshold() -> float:
+    # multilingual-e5-small даёт более высокий базовый косинус на несвязанных фразах (~0.72–0.80)
+    return 0.85 if settings.effective_embedding_provider == "local" else 0.78
+
+
+async def _embed_history_message(msg: Message) -> list[float]:
+    key = (settings.knowledge_index, msg.id)
+    cached = _HISTORY_EMBED_CACHE.get(key)
+    if cached is not None:
+        _HISTORY_EMBED_CACHE.move_to_end(key)
+        return cached
+    vec = await yandex_service.embed_query(msg.text or "")
+    _HISTORY_EMBED_CACHE[key] = vec
+    _HISTORY_EMBED_CACHE.move_to_end(key)
+    while len(_HISTORY_EMBED_CACHE) > _HISTORY_EMBED_CACHE_MAX:
+        _HISTORY_EMBED_CACHE.popitem(last=False)
+    return vec
+
+
+def _extract_user_exchanges(older_history: list[Message], bot_user_id: int) -> list[list[Message]]:
+    """Группирует старую историю в содержательные пары [сообщение пользователя, ответ(ы) бота]."""
+    exchanges: list[list[Message]] = []
+    i = 0
+    while i < len(older_history):
+        msg = older_history[i]
+        if msg.sender_id == bot_user_id or not msg.text:
+            i += 1
+            continue
+        if _greeting_reply(msg.text) is not None or len(_tokens(msg.text)) < 2:
+            i += 1
+            continue
+        group = [msg]
+        j = i + 1
+        while j < len(older_history) and older_history[j].sender_id == bot_user_id:
+            if older_history[j].text:
+                group.append(older_history[j])
+            j += 1
+        exchanges.append(group)
+        i = j
+    return exchanges[-_HISTORY_RECALL_MAX_EXCHANGES:]
+
+
+async def _recall_similar_exchanges(
+    older_history: list[Message],
+    bot_user_id: int,
+    plain_text: str,
+) -> list[Message]:
+    """Ищет в остывшей истории 1–2 прошлых вопроса, семантически близких к текущему."""
+    if not plain_text or len(_tokens(plain_text)) < 2:
+        return []
+    exchanges = _extract_user_exchanges(older_history, bot_user_id)
+    if not exchanges:
+        return []
+    try:
+        query_vec = await yandex_service.embed_query(plain_text)
+        threshold = _history_similarity_threshold()
+        scored: list[tuple[float, int, list[Message]]] = []
+        for idx, group in enumerate(exchanges):
+            msg_vec = await _embed_history_message(group[0])
+            sim = _cosine_similarity(query_vec, msg_vec)
+            if sim >= threshold:
+                scored.append((sim, idx, group))
+    except Exception:
+        logger.warning("Не удалось выполнить семантический поиск по старой истории чата", exc_info=True)
+        return []
+    if not scored:
+        return []
+    scored.sort(key=lambda item: item[0], reverse=True)
+    top_groups = sorted(scored[:_HISTORY_RECALL_TOP_K], key=lambda item: item[1])
+    return [m for _, _, group in top_groups for m in group]
+
+
 def _build_search_query(history: list[Message], bot_user_id: int, user_text: str) -> str:
-    """Запрос для векторного поиска. Короткий ответ ("ШУ-52", "да", "12") сам по
-    себе почти не несёт смысла — это ответ НА уточняющий вопрос бота, а не новый
-    вопрос; поиск по одному "ШУ-52" ничего не найдёт, и бот потеряет тему
-    разговора. Поэтому короткий текст склеивается с несколькими последними
-    сообщениями пользователя (не только с самым последним: между содержательным
-    вопросом и коротким уточнением мог затесаться "подгоняющий" ответ без номера
-    ШУ). Склейка идёт ТОЛЬКО для поиска — в промпт текст уходит как есть."""
-    if len(_tokens(user_text)) > 4:
+    """Запрос для векторного поиска. Короткий ответ ("ШУ-52", "да", "12") или
+    уточнение ("а какое значение могу задать?") сам по себе почти не несёт темы
+    разговора; поиск по нему одному вытянет случайные куски инструкции. Поэтому
+    короткую реплику (до 5 значимых слов длиной >= 3 символов) склеиваем с
+    несколькими недавними сообщениями пользователя (не старше 1 часа). Склейка
+    идёт ТОЛЬКО для поиска — в промпт текст уходит как есть."""
+    meaningful = [t for t in _tokens(user_text) if len(t) >= 3]
+    if len(meaningful) > 5:
         return user_text
-    recent_user_texts = [
-        h.text for h in reversed(history[:-1])
-        if h.sender_id != bot_user_id and h.text
-    ][:3]
+    anchor_ts = _as_utc(history[-1].created_at) if history else None
+    recent_user_texts: list[str] = []
+    for h in reversed(history[:-1]):
+        if h.sender_id == bot_user_id or not h.text:
+            continue
+        if _greeting_reply(h.text) is not None:
+            continue
+        if anchor_ts is not None:
+            h_ts = _as_utc(h.created_at)
+            if h_ts is not None and anchor_ts - h_ts > _SEARCH_CONTEXT_WINDOW:
+                break
+        recent_user_texts.append(h.text)
+        if len(recent_user_texts) >= 3:
+            break
     if not recent_user_texts:
         return user_text
     return f"{' '.join(reversed(recent_user_texts))} {user_text}"
@@ -922,21 +1144,35 @@ async def _generate_answer(
 ) -> str:
     """Ответ модели по истории чата и найденному контексту. Любой сбой Yandex
     (эмбеддинги или генерация) уходит исключением наверх."""
+    fetch_limit = max(settings.bot_history_limit, _HISTORY_RECALL_SCAN_LIMIT)
     history_rows = (await session.execute(
         select(Message)
         .where(Message.chat_id == chat.id, Message.deleted_at.is_(None))
         .order_by(Message.id.desc())
-        .limit(settings.bot_history_limit)
+        .limit(fetch_limit)
     )).scalars().all()
     history = list(reversed(history_rows))
 
-    search_query = _build_search_query(history, bot_user_id, user_text)
+    older_history, recent_session = _split_history_by_cooldown(history)
+    plain_text = _strip_photo_blocks(user_text)
+
+    recalled_older: list[Message] = []
+    explicit_past_ref = bool(older_history and _refers_to_past_history(plain_text))
+    if explicit_past_ref:
+        recalled_older = older_history[-_PAST_REF_HISTORY_LIMIT:]
+    elif older_history:
+        recalled_older = await _recall_similar_exchanges(older_history, bot_user_id, plain_text)
+
+    selected_prior = (recalled_older + recent_session)[-settings.bot_history_limit:]
+    search_history = recent_session + ([history[-1]] if history else [])
+
+    search_query = _build_search_query(search_history, bot_user_id, user_text)
     prompt_text = await _build_prompt_text(session, chat, search_query, user_text)
 
-    # Подкладываем сохранённые описания до 2 последних фото из истории чата,
+    # Подкладываем сохранённые описания до 2 последних фото из выбранной истории,
     # чтобы на уточняющем вопросе («в какое поле задать?») бот по-прежнему видел экран
     photo_msg_ids: set[int] = set()
-    for h in reversed(history[:-1]):
+    for h in reversed(selected_prior):
         if h.sender_id != bot_user_id and get_message_photo_note(h.id):
             photo_msg_ids.add(h.id)
             if len(photo_msg_ids) >= _HISTORY_PHOTO_LIMIT:
@@ -944,7 +1180,7 @@ async def _generate_answer(
 
     # история без последнего сообщения — это текущий вопрос, он идёт в prompt_text
     gpt_messages = []
-    for h in history[:-1]:
+    for h in selected_prior:
         if h.sender_id == bot_user_id:
             if h.text:
                 gpt_messages.append({"role": "assistant", "text": h.text})
@@ -961,6 +1197,16 @@ async def _generate_answer(
     gpt_messages.append({"role": "user", "text": prompt_text})
 
     system = _SYSTEM_PROMPT
+    if explicit_past_ref:
+        system += (
+            "\n\nПользователь ссылается на прошлую переписку — более ранние сообщения и твои "
+            "предыдущие ответы приложены в истории выше. Внимательно проверь их и ответь по делу."
+        )
+    elif any(m["role"] == "assistant" for m in gpt_messages[:-1]):
+        system += (
+            "\n\nЭто продолжение диалога: не повторяй прошлый ответ и не перечисляй лишние окна/разделы "
+            "из контекста — ответь кратко и точечно на новый вопрос пользователя."
+        )
     if chat.bot_no_count > 0:
         system += f"\n\nЭто попытка {chat.bot_no_count + 1} из {settings.bot_max_attempts}. Постарайся помочь точнее."
 
@@ -1084,6 +1330,14 @@ async def handle_message(
         return
     handled, insisting = await _handle_operator_request(session, chat, bot_user_id, plain_text)
     if handled:
+        return
+
+    # Чистое приветствие / проверка связи без фото и без вопроса — мгновенный
+    # короткий ответ без поиска по базе знаний и без вызова LLM
+    greeting = _greeting_reply(user_text)
+    if greeting is not None:
+        await _send_bot_message(session, chat, bot_user_id, greeting)
+        await session.commit()
         return
 
     try:

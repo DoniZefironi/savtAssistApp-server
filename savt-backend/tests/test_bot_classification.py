@@ -8,8 +8,10 @@ import pytest
 from app.services.bot_service import (
     _classify,
     _explicit_operator_request,
+    _greeting_reply,
     _is_bare_operator_request,
     _operator_intent,
+    _refers_to_past_history,
     _tokens,
 )
 
@@ -142,3 +144,75 @@ def test_bare_request_single_verb():
 def test_not_bare_when_real_content_present():
     # просьба оператора совмещена с реальным вопросом — не "пустая" просьба
     assert _is_bare_operator_request("не работает АСУ, позовите оператора") is False
+
+
+# --- _greeting_reply: приветствия и проверка связи ---
+
+@pytest.mark.parametrize("text", [
+    "привет",
+    "Привет!",
+    "Приветик, Ася!",
+    "Здравствуйте",
+    "Добрый день",
+    "Доброго времени суток",
+    "Здрасьте, ты тут?",
+    "Ася, ты на связи?",
+    "Хай, есть вопрос",
+    "Подскажите, пожалуйста",
+    "Нужна помощь",
+    "Алло, кто тут?",
+])
+def test_greeting_reply_matches_russian_greetings(text):
+    reply = _greeting_reply(text)
+    assert reply is not None and reply.startswith("Здравствуйте!")
+
+
+@pytest.mark.parametrize("text", [
+    "Вітаю",
+    "Прывітанне!",
+    "Добры дзень",
+    "Добрай раніцы, Ася",
+    "Добры вечар, ёсць пытанне",
+    "Дапамажыце, калі ласка",
+])
+def test_greeting_reply_matches_belarusian_greetings(text):
+    reply = _greeting_reply(text)
+    assert reply is not None and reply.startswith("Вітаю!")
+
+
+@pytest.mark.parametrize("text", [
+    "Привет, почему не запускается насос H1?",
+    "Добрый день, какая гарантия на шкаф?",
+    "привет\n\n[Фото: Экран контроля напряжений]",
+    "[Фото: Насосы 2-го подъёма]",
+    "да",
+    "нет",
+    "вопрос",
+    "спасибо",
+])
+def test_greeting_reply_ignores_real_questions_photos_and_plain_replies(text):
+    assert _greeting_reply(text) is None
+
+
+# --- _refers_to_past_history: явные ссылки на прошлые ответы ---
+
+@pytest.mark.parametrize("text", [
+    "Ты раньше отвечала про время аварии, напомни",
+    "А что бот раньше отвечал по насосам?",
+    "В прошлый раз ты писала другое",
+    "Помнишь, мы обсуждали уставку?",
+    "Посмотри свой прошлый ответ",
+    "Выше ты говорила про окно настроек",
+    "Вернёмся к вопросу о гарантии",
+])
+def test_refers_to_past_history_detects_back_references(text):
+    assert _refers_to_past_history(text) is True
+
+
+@pytest.mark.parametrize("text", [
+    "При превышении напряжения выше уставки что происходит?",
+    "Как настроить насос H2?",
+    "Какая температура хранения шкафа?",
+])
+def test_refers_to_past_history_ignores_technical_questions(text):
+    assert _refers_to_past_history(text) is False
