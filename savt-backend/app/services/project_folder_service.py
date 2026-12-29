@@ -222,25 +222,37 @@ def _save_cabinet_qr(directory: Path, cabinet: Cabinet, *, overwrite: bool = Fal
             return output.getvalue()
 
     for path in (dest, fallback):
+        needs_replace = False
         try:
             with Image.open(path) as existing:
-                if existing.info.get(owner_key) == owner:
-                    if not overwrite and existing.info.get(code_key) == cabinet.unique_code:
-                        break
-                    # Код ШУ обновился (или запрошена принудительная перезапись) —
-                    # атомарно обновляем свой PNG, не трогая чужие файлы
-                    _replace_qr_file(path, _render_with_meta())
-                    written = True
+                existing_owner = existing.info.get(owner_key)
+                existing_code = existing.info.get(code_key)
+            if existing_owner == owner:
+                if not overwrite and existing_code == cabinet.unique_code:
                     break
-                if path == legacy:
-                    image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
-                    if path.read_bytes() == image:
-                        return False
-            continue
+                needs_replace = True
+            elif path == legacy:
+                image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
+                if path.read_bytes() == image:
+                    return False
+                continue
+            else:
+                continue
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
             continue
+
+        if needs_replace:
+            # Файл уже закрыт (вышли из with Image.open), иначе на SMB/CIFS
+            # Windows-шаре os.replace поверх открытого дескриптора падает с OSError
+            try:
+                _replace_qr_file(path, _render_with_meta())
+                written = True
+                break
+            except OSError:
+                logger.exception("Не удалось обновить QR-файл %s для ШУ %s", path, cabinet.id)
+                return False
 
         if not _write_new_qr_file(path, _render_with_meta()):
             continue
@@ -263,10 +275,45 @@ def _replace_qr_file(path: Path, payload: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(payload)
-        os.replace(tmp_name, path)
+        try:
+            os.replace(tmp_name, path)
+        except OSError:
+            # На некоторых CIFS/SMB-монтированиях rename поверх существующего
+            # файла запрещён — пишем поверх напрямую и убираем временный файл
+            Path(tmp_name).unlink(missing_ok=True)
+            path.write_bytes(payload)
     except OSError:
         Path(tmp_name).unlink(missing_ok=True)
         raise
+
+
+async def refresh_cabinet_qr_on_nas_detailed(
+    session: AsyncSession,
+    cabinet: Cabinet,
+    *,
+    ignore_sync_rules: bool = False,
+    overwrite: bool = False,
+) -> tuple[str, str | None]:
+    """Обновляет PNG-файл QR-кода ШУ на NAS и возвращает (status, detail):
+    'updated' | 'unchanged' | 'no_project' | 'sync_disallowed' | 'dir_missing' | 'no_root'."""
+    if not settings.project_folders_root:
+        return "no_root", None
+    if not cabinet.unique_code or cabinet.project_id is None:
+        return "no_project", None
+    project_repo = ProjectRepository(session)
+    project = await project_repo.get_by_id(cabinet.project_id)
+    if project is None or project.deleted_at is not None:
+        return "no_project", None
+    if not ignore_sync_rules and not sync_allowed(project):
+        return "sync_disallowed", f"project={project.id} year={project_year(project)}"
+    root = await _project_root_path(project, project_repo)
+    if not await asyncio.to_thread(root.is_dir):
+        return "dir_missing", str(root)
+    name = cabinet.folder_name or _cabinet_folder_name(cabinet)
+    marking_dir = root / "_Маркировка" / name
+    await asyncio.to_thread(marking_dir.mkdir, parents=True, exist_ok=True)
+    written = await asyncio.to_thread(_save_cabinet_qr, marking_dir, cabinet, overwrite=overwrite)
+    return ("updated" if written else "unchanged"), str(marking_dir)
 
 
 async def refresh_cabinet_qr_on_nas(
@@ -274,24 +321,14 @@ async def refresh_cabinet_qr_on_nas(
     cabinet: Cabinet,
     *,
     ignore_sync_rules: bool = False,
+    overwrite: bool = False,
 ) -> bool:
     """Обновляет PNG-файл QR-кода ШУ на NAS (если папка проекта существует).
     Возвращает True, если файл на диске создан или перезаписан."""
-    if not cabinet.unique_code or cabinet.project_id is None or not settings.project_folders_root:
-        return False
-    project_repo = ProjectRepository(session)
-    project = await project_repo.get_by_id(cabinet.project_id)
-    if project is None or project.deleted_at is not None:
-        return False
-    if not ignore_sync_rules and not sync_allowed(project):
-        return False
-    root = await project_folder_path(project, project_repo)
-    if not await asyncio.to_thread(root.is_dir):
-        return False
-    name = cabinet.folder_name or _cabinet_folder_name(cabinet)
-    marking_dir = root / "_Маркировка" / name
-    await asyncio.to_thread(marking_dir.mkdir, parents=True, exist_ok=True)
-    return await asyncio.to_thread(_save_cabinet_qr, marking_dir, cabinet, overwrite=True)
+    status, _ = await refresh_cabinet_qr_on_nas_detailed(
+        session, cabinet, ignore_sync_rules=ignore_sync_rules, overwrite=overwrite,
+    )
+    return status == "updated"
 
 
 def _write_new_qr_file(path: Path, image: bytes) -> bool:

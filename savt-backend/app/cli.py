@@ -90,6 +90,11 @@ async def _regenerate_cabinet_qrs(
     total = updated_db = already_encrypted = skipped_empty = updated_nas = 0
     to_refresh_ids: list[int] = []
 
+    from collections import Counter
+
+    nas_stats: Counter[str] = Counter()
+    nas_samples: dict[str, str] = {}
+
     async with AsyncSessionLocal() as session:
         rows = (await session.execute(
             select(Cabinet).where(Cabinet.deleted_at.is_(None)).order_by(Cabinet.id)
@@ -116,15 +121,21 @@ async def _regenerate_cabinet_qrs(
         if not dry_run and updated_db:
             await session.commit()
 
-        if not dry_run and not skip_nas and to_refresh_ids:
+        if not dry_run and not skip_nas:
+            # Проверяем PNG на NAS для всех активных ШУ с кодом: _save_cabinet_qr
+            # сравнивает savt_qr_code в метаданных файла с текущим unique_code,
+            # поэтому перезаписываются только устаревшие/отсутствующие PNG (идемпотентно).
             refreshed_cabs = (await session.execute(
-                select(Cabinet).where(Cabinet.id.in_(to_refresh_ids)).order_by(Cabinet.id)
+                select(Cabinet).where(Cabinet.deleted_at.is_(None)).order_by(Cabinet.id)
             )).scalars().all()
             for cabinet in refreshed_cabs:
-                if await project_folder_service.refresh_cabinet_qr_on_nas(
-                    session, cabinet, ignore_sync_rules=nas_all,
-                ):
-                    updated_nas += 1
+                st, detail = await project_folder_service.refresh_cabinet_qr_on_nas_detailed(
+                    session, cabinet, ignore_sync_rules=nas_all, overwrite=force_all,
+                )
+                nas_stats[st] += 1
+                if st not in nas_samples and detail:
+                    nas_samples[st] = detail
+            updated_nas = nas_stats["updated"]
 
     mode = "DRY-RUN (ничего не изменено)" if dry_run else "Готово"
     print(
@@ -133,6 +144,12 @@ async def _regenerate_cabinet_qrs(
         f"уже зашифровано={already_encrypted}, без номера={skipped_empty}"
         + ("" if dry_run or skip_nas else f", обновлено QR на NAS={updated_nas}")
     )
+    if not dry_run and not skip_nas and nas_stats:
+        details = ", ".join(f"{k}={v}" for k, v in sorted(nas_stats.items()))
+        print(f"NAS детализация: {details}")
+        for key in ("dir_missing", "sync_disallowed"):
+            if key in nas_samples:
+                print(f"  пример ({key}): {nas_samples[key]}")
 
 
 def main():
