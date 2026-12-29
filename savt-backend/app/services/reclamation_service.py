@@ -23,6 +23,7 @@ from app.schemas.reclamation import (
 )
 from app.services.audit_service import AuditLogger
 from app.services.notification_service import NotificationService
+from app.services.realtime_events import publish_reclamations_changed
 
 _log = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class ReclamationService:
             {"object_type": rec.object_type},
         )
         await self.session.commit()
+        await publish_reclamations_changed(rec.id)
 
         first_attachment_url = data.attachments[0].file_url if data.attachments else None
         _sync_to_bitrix(
@@ -154,6 +156,7 @@ class ReclamationService:
         )
         await self.session.delete(rec)
         await self.session.commit()
+        await publish_reclamations_changed(reclamation_id)
 
     # Для "администратора интеграции" из ТЗ (п.3 — "обрабатывает ошибки
     # интеграции") — что сейчас не долетело до Bitrix и почему
@@ -176,9 +179,11 @@ class ReclamationService:
         if row is None:
             return None
         row.payload = payload
+        reclamation_id = row.reclamation_id
         await self.session.flush()
         success = await _retry_outbox_row(self.session, repo, row)
         await self.session.commit()
+        await publish_reclamations_changed(reclamation_id)
         if success:
             return ReclamationOutboxRetryResult(success=True)
         return ReclamationOutboxRetryResult(success=False, row=ReclamationOutboxOut.model_validate(row))
@@ -189,8 +194,10 @@ class ReclamationService:
         row = await repo.get(outbox_id)
         if row is None:
             return False
+        reclamation_id = row.reclamation_id
         await repo.delete(row)
         await self.session.commit()
+        await publish_reclamations_changed(reclamation_id)
         return True
 
     # Рекламации, чью карточку удалили в Bitrix — туда же, к администратору
@@ -354,6 +361,7 @@ def _sync_to_bitrix(
             if rec is not None:
                 rec.bitrix_item_id = item_id
                 await session.commit()
+                await publish_reclamations_changed(reclamation_id)
 
     spawn(_task())
 
@@ -410,6 +418,7 @@ async def _record_bitrix_failure(
                 data={"reclamation_id": reclamation_id, "operation": operation},
             )
         await session.commit()
+        await publish_reclamations_changed(reclamation_id)
 
 
 def _is_item_gone(error_text: str) -> bool:
@@ -466,6 +475,7 @@ async def handle_bitrix_item_deleted(item_id: str) -> None:
             return
         await mark_bitrix_item_deleted(session, rec, "событие удаления")
         await session.commit()
+        await publish_reclamations_changed(rec.id)
 
 
 _FINAL_STATUSES = ("resolved", "rejected", "invalid")
@@ -607,6 +617,7 @@ async def sync_reclamation_from_bitrix(item_id: str) -> None:
         if new_status is None:
             if deadline_changed or assignee_changed or warranty_changed:
                 await session.commit()
+                await publish_reclamations_changed(rec.id)
             return
 
         old_status = rec.status
@@ -619,6 +630,7 @@ async def sync_reclamation_from_bitrix(item_id: str) -> None:
             rec.resolved_at = None
 
         await session.commit()
+        await publish_reclamations_changed(rec.id)
         _log.info(
             "Bitrix reclamation webhook: рекламация %s статус %s -> %s (item=%s, stage=%s)",
             rec.id, old_status, new_status, item_id, stage_id,
@@ -646,6 +658,8 @@ async def retry_bitrix_outbox() -> None:
         for row in rows:
             await _retry_outbox_row(session, outbox_repo, row)
             await session.commit()
+        if rows:
+            await publish_reclamations_changed(None)
 
 
 async def _outbox_item_id(session, row) -> tuple[Reclamation | None, str]:

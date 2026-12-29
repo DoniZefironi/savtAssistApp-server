@@ -5,12 +5,18 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.event_bus import event_bus
 from app.core.exceptions import NotFoundError
 from app.database import AsyncSessionLocal
 from app.models.promo_message import PromoMessage
 from app.models.promo_schedule_settings import PromoScheduleSettings
 from app.repositories.notification import NotificationRepository
 from app.services.push_service import send_push
+from app.services.realtime_events import (
+    admin_notifications_channel,
+    publish_notification_changed,
+    publish_settings_changed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +33,7 @@ async def create_message(session: AsyncSession, data: dict) -> PromoMessage:
     session.add(msg)
     await session.commit()
     await session.refresh(msg)
+    await publish_settings_changed()
     return msg
 
 
@@ -38,6 +45,7 @@ async def update_message(session: AsyncSession, message_id: int, changed: dict) 
         setattr(msg, field, value)
     await session.commit()
     await session.refresh(msg)
+    await publish_settings_changed()
     return msg
 
 
@@ -47,6 +55,7 @@ async def delete_message(session: AsyncSession, message_id: int) -> None:
         raise NotFoundError("Заготовка не найдена")
     await session.delete(msg)
     await session.commit()
+    await publish_settings_changed()
 
 
 async def pick_random(
@@ -94,6 +103,9 @@ async def send_random(
             title=chosen.title, body=chosen.body, data=data,
         )
     await session.commit()
+    for user_id in user_ids:
+        if event_bus.is_user_subscribed(admin_notifications_channel(user_id), user_id):
+            await publish_notification_changed(user_id)
 
     for user_id in user_ids:
         await send_push(
@@ -124,6 +136,7 @@ async def update_schedule(session: AsyncSession, changed: dict) -> PromoSchedule
         setattr(row, field, value)
     await session.commit()
     await session.refresh(row)
+    await publish_settings_changed()
     return row
 
 
@@ -167,5 +180,6 @@ async def run_scheduled_check() -> None:
         row.last_sent_at = now
         row.last_sent_message_id = chosen.id
         await session.commit()
+        await publish_settings_changed()
         logger.info("Реклама «%s»: отправлено %d, пропущено отписавшихся %d",
                     chosen.id, sent, skipped)

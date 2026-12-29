@@ -241,6 +241,7 @@ GET    /operator/events/cabinets/{cabinet_id}/telemetry  public
 GET    /operator/events/chats  public
 GET    /operator/events/chats/{chat_id}  public
 POST   /operator/events/ticket  operator
+GET    /operator/events/updates  public
 GET    /operator/messages  operator
 GET    /projects  authenticated
 POST   /projects/add-by-qr  authenticated

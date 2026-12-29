@@ -11,6 +11,7 @@ from app.schemas.requests import (
     RejectRequestIn,
 )
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_cabinets_changed, publish_requests_changed
 from app.services.request_resolution import ensure_pending, resolve_request
 
 
@@ -94,6 +95,7 @@ class CabinetRequestService:
         if cabinet is None or cabinet.deleted_at is not None:
             raise NotFoundError("ШУ не найден")
 
+        bound_project = False
         if req.project_id is not None:
             if cabinet.project_id is not None and cabinet.project_id != req.project_id:
                 raise AlreadyExistsError(
@@ -101,6 +103,7 @@ class CabinetRequestService:
                 )
             if cabinet.project_id is None:
                 cabinet.project_id = req.project_id
+                bound_project = True
         # Чат ШУ никогда не создаётся автоматически — только сам пользователь,
         # открыв ШУ и нажав на чат (см. ChatService.get_cabinet_chat)
 
@@ -110,6 +113,9 @@ class CabinetRequestService:
         self.audit.log("cabinet_request.approve_addition", "cabinet_addition_request", request_id,
                        admin_id, actor_role, {"user_id": req.user_id, "cabinet_id": data.cabinet_id})
         await self.session.commit()
+        await publish_requests_changed("addition", request_id, cabinet_id=data.cabinet_id, project_id=req.project_id)
+        if bound_project:
+            await publish_cabinets_changed(cabinet.id, cabinet.project_id)
 
         await self._notify(req.user_id, "Заявка на добавление ШУ одобрена",
                            f"ШУ {cabinet.object_number} добавлен в ваш список",
@@ -129,5 +135,6 @@ class CabinetRequestService:
         self.audit.log("cabinet_request.reject_addition", "cabinet_addition_request", request_id,
                        admin_id, actor_role, {"user_id": req.user_id, "reason": data.admin_response})
         await self.session.commit()
+        await publish_requests_changed("addition", request_id, cabinet_id=req.cabinet_id, project_id=req.project_id)
         await self._notify(req.user_id, "Заявка на добавление ШУ отклонена",
                            data.admin_response, {"type": "cabinet_request"})

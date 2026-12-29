@@ -1,11 +1,12 @@
 import asyncio
+import json
 import logging
 import signal
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from app.database import AsyncSessionLocal, engine
 from app.models.bot_reindex_job import BotReindexJob
@@ -35,6 +36,7 @@ async def _heartbeat(job_id: UUID, token: UUID) -> None:
 async def _index(job: BotReindexJob) -> None:
     async with AsyncSessionLocal() as session:
         stats = None
+        source = None
         if job.source_id is None:
             stats = await bot_indexer.reindex_all(
                 session, force=job.force, scope=job.scope, project_id=job.project_id, retry_failed=True,
@@ -56,8 +58,43 @@ async def _index(job: BotReindexJob) -> None:
         if result.rowcount:
             await session.commit()
             _log.info("Задача индексации %s (%s) завершена, статистика=%s", job.id, job.scope, stats)
+            await _notify_index_completed(session, job, source)
         else:
             await session.rollback()
+
+
+async def _notify_index_completed(session, job: BotReindexJob, source) -> None:
+    """Сигнализирует процессу api через Postgres NOTIFY о завершении индексации,
+    чтобы SSE-поток /operator/events/updates обновил статус индексации в админке."""
+    event: dict | None = None
+    if job.scope == "document":
+        event = {
+            "type": "documents.changed",
+            "data": {
+                "document_id": source.id if source is not None else job.source_id,
+                "cabinet_id": getattr(source, "cabinet_id", None) if source is not None else None,
+                "project_id": getattr(source, "project_id", None) if source is not None else job.project_id,
+            },
+        }
+    elif job.scope == "kb_article":
+        event = {"type": "kb.changed", "data": {"article_id": job.source_id}}
+    elif job.scope == "faq":
+        event = {"type": "faq.changed", "data": {}}
+    elif job.scope is None:
+        event = {
+            "type": "documents.changed",
+            "data": {"document_id": None, "cabinet_id": None, "project_id": job.project_id},
+        }
+    if event is None:
+        return
+    try:
+        await session.execute(
+            text("SELECT pg_notify('admin_updates', :payload)"),
+            {"payload": json.dumps(event, ensure_ascii=False)},
+        )
+        await session.commit()
+    except Exception:
+        _log.warning("Не удалось отправить pg_notify после индексации %s", job.id, exc_info=True)
 
 
 async def _record_failure(job: BotReindexJob) -> None:

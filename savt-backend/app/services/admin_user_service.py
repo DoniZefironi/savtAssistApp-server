@@ -17,6 +17,7 @@ from app.schemas.admin_users import (
     UserDirectCabinetOut,
 )
 from app.schemas.pagination import PageOut, make_page
+from app.services.realtime_events import publish_users_changed
 from app.services.user_project_service import UserProjectService
 
 
@@ -134,6 +135,7 @@ class AdminUserService:
         )
         await self._log(actor_id, actor_role, "user.create_admin", "user", user.id, {"login": data.login})
         await self.session.commit()
+        await publish_users_changed(user.id)
 
         return AdminUserListOut(
             id=user.id,
@@ -179,6 +181,7 @@ class AdminUserService:
         )
         await self._log(actor_id, actor_role, "user.create_operator", "user", user.id, {"login": data.login})
         await self.session.commit()
+        await publish_users_changed(user.id)
 
         return AdminUserListOut(
             id=user.id,
@@ -238,6 +241,7 @@ class AdminUserService:
 
         await self._log(actor_id, actor_role, "user.create", "user", user.id, {"phone": data.phone})
         await self.session.commit()
+        await publish_users_changed(user.id)
 
         if support_chat is not None:
             from app.services.realtime_events import publish_chat_created
@@ -294,6 +298,7 @@ class AdminUserService:
 
         await self._log(actor_id, actor_role, "user.delete_operator", "user", user_id, {})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     # Удаление администратора — только суперадмин (роль проверяется в роутере).
     # Механика та же, что у операторов: сессии отзываются, учётка деактивируется
@@ -335,6 +340,7 @@ class AdminUserService:
 
         await self._log(actor_id, actor_role, "user.delete_admin", "user", user_id, {})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     # Бан пользователя
     async def ban_user(self, user_id: int, reason: str, actor_id: int, actor_role: str) -> None:
@@ -345,6 +351,7 @@ class AdminUserService:
         user.is_active = False
         await self._log(actor_id, actor_role, "user.ban", "user", user_id, {"reason": reason})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     # Разбан пользователя
     async def unban_user(self, user_id: int, actor_id: int, actor_role: str) -> None:
@@ -355,6 +362,7 @@ class AdminUserService:
         user.is_active = True
         await self._log(actor_id, actor_role, "user.unban", "user", user_id, {})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     async def add_user_to_project(self, project_id: int, user_id: int, actor_id: int, actor_role: str) -> None:
         await self._ensure_client(user_id)
@@ -378,6 +386,7 @@ class AdminUserService:
             {"user_id": user_id, "cabinet_id": cabinet_id},
         )
         await self.session.commit()
+        await publish_users_changed(user_id, cabinet_id=cabinet_id)
 
     async def _ensure_client(self, user_id: int) -> None:
         row = await self.user_repo.get_with_role(user_id)
@@ -455,6 +464,7 @@ class AdminUserService:
         from app.services.chat_service import ChatService
         archived_chats = await ChatService(self.session).archive_user_cabinet_chats(user_id, cabinet_id)
         await self.session.commit()
+        await publish_users_changed(user_id, cabinet_id=cabinet_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict
@@ -480,6 +490,7 @@ class AdminUserService:
         user.is_verified = True
         await self._log(actor_id, actor_role, "user.verify", "user", user_id, {})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     # Снять подтверждение
     async def unverify_user(self, user_id: int, actor_id: int, actor_role: str) -> None:
@@ -490,6 +501,7 @@ class AdminUserService:
         user.is_verified = False
         await self._log(actor_id, actor_role, "user.unverify", "user", user_id, {})
         await self.session.commit()
+        await publish_users_changed(user_id)
 
     # Запрещаем действия над администраторами/суперадминами/системными аккаунтами
     async def _ensure_target_is_manageable(self, user) -> None:

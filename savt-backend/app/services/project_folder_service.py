@@ -488,7 +488,9 @@ async def relocate_project_folder(session: AsyncSession, project: Project) -> No
         await session.commit()
 
 
-async def sync_project_folder(session: AsyncSession, project: Project) -> None:
+async def sync_project_folder(
+    session: AsyncSession, project: Project, *, emit_events: bool = True,
+) -> dict[str, int]:
     """Структурная сверка + сверка документов и фото проекта с их зеркалом на NAS.
     Подтягивает папку на её место (переименование при смене названия, переезд в
     годовую папку у старых проектов), досоздаёт недостающие подпапки шаблона,
@@ -496,8 +498,9 @@ async def sync_project_folder(session: AsyncSession, project: Project) -> None:
     (Document.project_id / Document.cabinet_id), а также заводит документы и
     фото на файлы, которые положили в папку проекта/ШУ напрямую, минуя
     приложение (см. import_new_files_from_nas, import_new_photos_from_nas)."""
+    counts = {"docs_imported": 0, "photos_imported": 0, "photos_removed": 0}
     if not sync_allowed(project):
-        return
+        return counts
 
     project_repo = ProjectRepository(session)
     parent_root = await _parent_root_path(project, project_repo)
@@ -519,15 +522,22 @@ async def sync_project_folder(session: AsyncSession, project: Project) -> None:
         dest = project_guide_dir / _mirrored_filename(doc.title, doc.file_url)
         if not await asyncio.to_thread(dest.exists):
             await mirror_document_to_nas(project_guide_dir, doc)
-    await import_new_files_from_nas(session, project_guide_dir, project_docs, project_id=project.id)
+    counts["docs_imported"] += await import_new_files_from_nas(
+        session, project_guide_dir, project_docs, project_id=project.id,
+    )
 
     # Чаты, где с прошлой сверки ничего не писали, перечитывать не нужно
     since = project.folder_synced_at
 
     # Уровень проекта: его собственные фото и переписка — прямо в «Фото»/«Переписка»
     project_photo_dir = root / "Фото"
+    photos_before = len(await _load_photos(session, None, project.id))
     project_photos = await export_photos(session, project_photo_dir, project_id=project.id)
-    await import_new_photos_from_nas(session, project_photo_dir, project_photos, project_id=project.id)
+    if len(project_photos) < photos_before:
+        counts["photos_removed"] += photos_before - len(project_photos)
+    counts["photos_imported"] += await import_new_photos_from_nas(
+        session, project_photo_dir, project_photos, project_id=project.id,
+    )
     await export_chats(session, root / "Переписка", project_id=project.id, since=since)
 
     # Уровень ШУ: у каждого шкафа — подпапка внутри «Фото», «Переписка», «_Маркировка»,
@@ -543,17 +553,35 @@ async def sync_project_folder(session: AsyncSession, project: Project) -> None:
             dest = cabinet_guide_dir / _mirrored_filename(doc.title, doc.file_url)
             if not await asyncio.to_thread(dest.exists):
                 await mirror_document_to_nas(cabinet_guide_dir, doc)
-        await import_new_files_from_nas(session, cabinet_guide_dir, cabinet_docs, cabinet_id=cabinet.id)
+        counts["docs_imported"] += await import_new_files_from_nas(
+            session, cabinet_guide_dir, cabinet_docs, cabinet_id=cabinet.id,
+        )
 
         cabinet_photo_dir = root / "Фото" / cabinet_name
+        cab_photos_before = len(await _load_photos(session, cabinet.id, None))
         cabinet_photos = await export_photos(session, cabinet_photo_dir, cabinet_id=cabinet.id)
-        await import_new_photos_from_nas(
+        if len(cabinet_photos) < cab_photos_before:
+            counts["photos_removed"] += cab_photos_before - len(cabinet_photos)
+        counts["photos_imported"] += await import_new_photos_from_nas(
             session, cabinet_photo_dir, cabinet_photos, cabinet_id=cabinet.id,
         )
         await export_chats(session, root / "Переписка" / cabinet_name, cabinet_id=cabinet.id, since=since)
 
     project.folder_synced_at = datetime.now(timezone.utc)
     await session.commit()
+
+    if emit_events:
+        from app.services.realtime_events import (
+            publish_documents_changed,
+            publish_photos_changed,
+            publish_projects_changed,
+        )
+        await publish_projects_changed(project.id)
+        if counts["docs_imported"]:
+            await publish_documents_changed(project_id=project.id)
+        if counts["photos_imported"] or counts["photos_removed"]:
+            await publish_photos_changed(project_id=project.id)
+    return counts
 
 
 def _cabinet_folder_name(cabinet: Cabinet) -> str:
@@ -1018,6 +1046,8 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
     project_repo = ProjectRepository(session)
     projects = await project_repo.list_all_active()
     stats = {"total": len(projects), "synced": 0, "relocated": 0, "failed": 0, "skipped": 0}
+    total_docs_imported = 0
+    total_photos_changed = 0
     for project in projects:
         # В create_only папки, заведённые людьми, не трогаем
         if not sync_allowed(project):
@@ -1025,7 +1055,9 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
             continue
         try:
             if is_sync_eligible(project):
-                await sync_project_folder(session, project)
+                counts = await sync_project_folder(session, project, emit_events=False)
+                total_docs_imported += counts["docs_imported"]
+                total_photos_changed += counts["photos_imported"] + counts["photos_removed"]
                 stats["synced"] += 1
             else:
                 await relocate_project_folder(session, project)
@@ -1033,6 +1065,20 @@ async def _sync_all_projects(session: AsyncSession) -> dict:
         except Exception:
             stats["failed"] += 1
             logger.exception("Не удалось синхронизировать папку проекта %s", project.id)
+
+    # Массовая сверка публикует по одному агрегированному событию на затронутую
+    # сущность, а не сотни событий в цикле.
+    if stats["synced"] or stats["relocated"]:
+        from app.services.realtime_events import (
+            publish_documents_changed,
+            publish_photos_changed,
+            publish_projects_changed,
+        )
+        await publish_projects_changed(None)
+        if total_docs_imported:
+            await publish_documents_changed()
+        if total_photos_changed:
+            await publish_photos_changed()
     return stats
 
 

@@ -10,6 +10,7 @@ from app.schemas.auth import AdminPhoneChangeRequestOut, PhoneChangeRequestOut
 from app.schemas.pagination import PageOut, make_page
 from app.schemas.requests import RejectRequestIn
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_requests_changed, publish_users_changed
 from app.services.request_resolution import ensure_pending, resolve_request
 
 
@@ -55,6 +56,7 @@ class PhoneChangeService:
         )
         await self.session.commit()
         await self.session.refresh(req)
+        await publish_requests_changed("phone_change", req.id)
         return PhoneChangeRequestOut.model_validate(req)
 
     async def get_my_request(self, user_id: int) -> PhoneChangeRequestOut | None:
@@ -68,6 +70,7 @@ class PhoneChangeService:
         req.status = "cancelled"
         req.resolved_at = datetime.now(timezone.utc)
         await self.session.commit()
+        await publish_requests_changed("phone_change", req.id)
 
     # --- Администратор ---
 
@@ -147,6 +150,8 @@ class PhoneChangeService:
             {"user_id": req.user_id, "old_phone": old_phone, "new_phone": req.new_phone},
         )
         await self.session.commit()
+        await publish_requests_changed("phone_change", request_id)
+        await publish_users_changed(req.user_id)
 
         # Номер — это логин пользователя, о его смене надо сообщить.
         # После коммита: уведомление не должно откатывать саму смену.
@@ -175,6 +180,7 @@ class PhoneChangeService:
             {"user_id": req.user_id, "new_phone": req.new_phone, "reason": data.admin_response},
         )
         await self.session.commit()
+        await publish_requests_changed("phone_change", request_id)
 
         from app.services.notification_service import NotificationService
         await NotificationService(self.session).send(

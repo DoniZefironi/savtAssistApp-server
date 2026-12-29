@@ -11,6 +11,7 @@ from app.schemas.tags import TagOut
 from app.schemas.pagination import PageOut, make_page
 from app.services import project_code_service
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_cabinets_changed, publish_tags_changed
 
 
 async def _load_sim_info(sim_id: str | None) -> SimInfoOut | None:
@@ -32,16 +33,18 @@ async def _load_sim_info(sim_id: str | None) -> SimInfoOut | None:
     )
 
 
-async def _resolve_type(session: AsyncSession, raw_type: str) -> str:
-    """Нормализует тип ШУ в нижний регистр и создаёт тег cabinet_type если его нет."""
+async def _resolve_type(session: AsyncSession, raw_type: str) -> tuple[str, bool]:
+    """Нормализует тип ШУ в нижний регистр и создаёт тег cabinet_type если его нет.
+    Возвращает (normalized_type, tag_created)."""
     normalized = raw_type.strip().lower()
     if not normalized:
-        return raw_type
+        return raw_type, False
     repo = TagRepository(session)
     existing = await repo.get_by_name_and_scope(normalized, "cabinet_type")
     if existing is None:
         await repo.create(normalized, "cabinet_type")
-    return normalized
+        return normalized, True
+    return normalized, False
 
 
 class CabinetService:
@@ -61,12 +64,13 @@ class CabinetService:
         if project is None or project.deleted_at is not None:
             raise NotFoundError("Проект не найден")
 
+        resolved_type, tag_created = await _resolve_type(self.session, data.type)
         cabinet = await self.repo.create(
             project_id=data.project_id,
             # код для QR самостоятельного добавления (см. Cabinet.unique_code) —
             # Fernet-токен от object_number с тем же ключом и перцем, что у проектов
             unique_code=project_code_service.encrypt_cabinet_code(data.object_number),
-            type=await _resolve_type(self.session, data.type),
+            type=resolved_type,
             object_number=data.object_number,
             description=data.description,
             admin_internal_name=data.admin_internal_name,
@@ -80,6 +84,9 @@ class CabinetService:
                        {"object_number": cabinet.object_number, "type": cabinet.type})
 
         await self.session.commit()
+        await publish_cabinets_changed(cabinet.id, data.project_id)
+        if tag_created:
+            await publish_tags_changed("cabinet_type")
 
         from app.services import project_folder_service
         project_folder_service.schedule_cabinet_folder(cabinet.id)
@@ -132,8 +139,9 @@ class CabinetService:
         changed = data.model_dump(exclude_unset=True)
         if "legacy_qr_url" in changed and cabinet.deleted_at is not None:
             raise NotFoundError("ШУ не найден")
+        tag_created = False
         if "type" in changed and changed["type"]:
-            changed["type"] = await _resolve_type(self.session, changed["type"])
+            changed["type"], tag_created = await _resolve_type(self.session, changed["type"])
         if changed.get("mqtt_topic"):
             existing = await self.repo.get_by_mqtt_topic(changed["mqtt_topic"])
             if existing is not None and existing.id != cabinet_id:
@@ -145,6 +153,9 @@ class CabinetService:
         self.audit.log("cabinet.update", "cabinet", cabinet_id, actor_id, actor_role, {"fields": list(changed.keys())})
         await self.session.commit()
         await self.session.refresh(cabinet)
+        await publish_cabinets_changed(cabinet.id, cabinet.project_id)
+        if tag_created:
+            await publish_tags_changed("cabinet_type")
 
         # Имя папки ШУ на NAS складывается из object_number + admin_internal_name
         # (см. project_folder_service._cabinet_folder_name) — при смене любого из
@@ -175,9 +186,11 @@ class CabinetService:
         cabinet = await self.repo.get_by_id(cabinet_id)
         if cabinet is None or cabinet.deleted_at is not None:
             raise NotFoundError("ШУ не найден")
+        project_id = cabinet.project_id
         archived_chats = await self._soft_delete_and_archive(cabinet, actor_id, actor_role)
 
         await self.session.commit()
+        await publish_cabinets_changed(cabinet_id, project_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict
@@ -249,6 +262,7 @@ class CabinetService:
         await self.repo.set_tags(cabinet_id, tag_ids)
         self.audit.log("cabinet.set_tags", "cabinet", cabinet_id, actor_id, actor_role, {"tag_ids": tag_ids})
         await self.session.commit()
+        await publish_cabinets_changed(cabinet_id, cabinet.project_id)
 
     async def get_geo(
         self, has_open_requests: bool | None = None,

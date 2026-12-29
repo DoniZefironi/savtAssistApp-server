@@ -84,4 +84,6 @@ async def anonymize_user(session: AsyncSession, user: User) -> None:
     user.hashed_password = await unusable_password_hash()
 
     await session.commit()
+    from app.services.realtime_events import publish_users_changed
+    await publish_users_changed(user_id)
     _schedule_attachment_cleanup(attachment_urls)

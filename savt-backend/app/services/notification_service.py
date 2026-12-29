@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.event_bus import event_bus
 from app.core.exceptions import NotFoundError
 from app.repositories.notification import DeviceTokenRepository, NotificationRepository
 from app.services.audit_service import AuditLogger
@@ -15,6 +16,7 @@ from app.schemas.notifications import (
 )
 from app.schemas.pagination import PageOut, make_page
 from app.services.push_service import send_push
+from app.services.realtime_events import admin_notifications_channel, publish_notification_changed
 
 
 class NotificationService:
@@ -54,6 +56,7 @@ class NotificationService:
             data=data or {},
         )
         await self.session.commit()
+        await publish_notification_changed(user_id)
 
         # Push
         await send_push(self.session, user_id, title, body, data, notification_type=type_)
@@ -79,14 +82,17 @@ class NotificationService:
         if n is None:
             raise NotFoundError("Уведомление не найдено")
         await self.session.commit()
+        await publish_notification_changed(user_id)
 
     async def mark_all_read(self, user_id: int) -> None:
         await self.repo.mark_all_read(user_id)
         await self.session.commit()
+        await publish_notification_changed(user_id)
 
     async def delete_all(self, user_id: int) -> None:
         await self.repo.delete_all(user_id)
         await self.session.commit()
+        await publish_notification_changed(user_id)
 
     async def get_settings(self, user_id: int) -> NotificationSettingsOut:
         settings = await self.repo.ensure_settings(user_id)
@@ -173,6 +179,9 @@ class NotificationService:
                        {"title": data.title, "role": data.role,
                         "recipients": len(user_ids), "opted_out": skipped})
         await self.session.commit()
+        for user_id in user_ids:
+            if event_bus.is_user_subscribed(admin_notifications_channel(user_id), user_id):
+                await publish_notification_changed(user_id)
 
         for user_id in user_ids:
             await send_push(

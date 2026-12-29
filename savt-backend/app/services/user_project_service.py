@@ -8,6 +8,7 @@ from app.repositories.project import ProjectRepository, UserProjectRepository
 from app.repositories.user import UserRepository
 from app.schemas.project import ProjectCabinetItem, UserProjectDetailOut, UserProjectListItemOut
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_users_changed
 from app.utils.warranty import warranty_status as _warranty_status
 
 
@@ -114,6 +115,7 @@ class UserProjectService:
         from app.services.chat_service import ChatService
         project_chat = await ChatService(self.session).ensure_project_chat(user_id, project.id)
         await self.session.commit()
+        await publish_users_changed(user_id, project_id=project.id)
         if not had_chat:
             from app.services.chat_service import chat_summary_dict
             from app.services.realtime_events import publish_chat_created
@@ -164,6 +166,7 @@ class UserProjectService:
         archived_chats = await ChatService(self.session).archive_user_project_chats(user_id, project_id, cabinet_ids)
 
         await self.session.commit()
+        await publish_users_changed(user_id, project_id=project_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict

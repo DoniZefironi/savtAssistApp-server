@@ -4103,6 +4103,32 @@ Yandex API» в разделе про бота). `204 No Content`.
 ### GET `/operator/events/cabinets/{cabinet_id}/telemetry?ticket=...`
 Канал открытого ШУ — замена поллинга `GET /admin/cabinets/{cabinet_id}/telemetry`. Событие: `{"type": "telemetry.created", "cabinet_id": ..., "event_id": ...}`. Приходит, только если в сообщении реально **переключился** хотя бы один названный в карте бит (см. «Рут `admin: telemetry`») относительно предыдущего сообщения — 0→1 (новая авария) или 1→0 (авария снята). Контроллер обычно шлёт текущее состояние периодически, а не только по факту изменения — на повтор уже известного значения (даже если в нём есть взведённый названный бит) сигнала не будет, чтобы не заваливать фронт пушами ни о чём (и рикошетом — самого себя рейт-лимитом на рефетч). В отличие от чата — без проверки доступа к конкретному ШУ (только валидность тикета): оператор/админ видит телеметрию любого ШУ, как и в самом REST-эндпоинте.
 
+### GET `/operator/events/updates?ticket=...`
+Единый SSE-поток обновлений всех разделов админ-/операторской панели — замена F5 и фонового поллинга списков (реагирует на действия других админов/операторов, пользователей из мобильного приложения, вебхуки Bitrix, синхронизацию папок NAS и завершение индексации в отдельном контейнере `index-worker` через Postgres `LISTEN/NOTIFY`).
+
+- Авторизация: тот же тикет из `POST /operator/events/ticket` (роли `operator`, `admin`, `superadmin`). Права и роль перепроверяются по БД раз в минуту.
+- При подключении сразу приходит `event: connected` с `data: {"type": "connected"}`, далее каждые 20с — keepalive-комментарий `: ping`.
+- Формат событий (именованный SSE `event: <type>`, минимальный JSON для точечной инвалидации кэша):
+```json
+{"type": "<event_type>", "data": { ... }}
+```
+
+События (публикуются best-effort после успешного `commit`, массовые операции вроде ночной `sync_all_project_folders`, `reconcile_recent_bitrix_deals` и `retry_bitrix_outbox` шлют одно агрегированное событие вместо сотни):
+- `projects.changed` — `{"project_id": int | null}` (обновление/удаление проекта, смена гарантии/родителя, синхронизация папок NAS, сделка Bitrix).
+- `cabinets.changed` — `{"cabinet_id": int | null, "project_id": int | null}` (создание/обновление/удаление ШУ, смена проекта/SIM/MQTT/тегов/координат).
+- `documents.changed` — `{"document_id": int | null, "cabinet_id": int | null, "project_id": int | null}` (загрузка/правка доступа/тегов/удаление документа, импорт из NAS, завершение индексации в `index-worker`).
+- `photos.changed` — `{"photo_id": int | null, "cabinet_id": int | null, "project_id": int | null}` (загрузка/правка/удаление фото, синхронизация папки «Фото» на NAS).
+- `requests.changed` — `{"kind": "service"|"addition"|"document"|"phone_change"|"password_reset"|"registration", "id": int | null, "cabinet_id": int | null, "project_id": int | null}` (создание/смена статуса/одобрение/отклонение/отзыв любой заявки, привязка/обновление задачи Bitrix).
+- `reclamations.changed` — `{"reclamation_id": int | null}` (создание/удаление рекламации, вебхуки Bitrix, изменения очереди `bitrix-outbox`).
+- `users.changed` — `{"user_id": int | null, "project_id": int | null, "cabinet_id": int | null}` (регистрация/создание/обновление/верификация/бан/разбан/удаление пользователя/оператора/админа, привязка/отвязка к проекту или ШУ).
+- `kb.changed` — `{"article_id": int | null}` (создание/правка/удаление категории, статьи, вложения, тегов БЗ, завершение индексации БЗ).
+- `faq.changed` — `{}` (создание/правка/удаление категории или записи ЧаВо, завершение индексации ЧаВо).
+- `tags.changed` — `{"scope": "document"|"cabinet"|"cabinet_type" | null}` (создание/удаление тега, автосоздание `cabinet_type`).
+- `registers.changed` — `{"cabinet_id": int | null}` (правки стандартной карты регистров или переопределений конкретного ШУ).
+- `settings.changed` — `{}` (правки промо-заготовок или расписания рассылок).
+- `notification.changed` — `{"user_id": int}` (новое уведомление, прочтение, очистка; **фильтруется на сервере** — приходит только владельцу этого `user_id`).
+- `audit.created` — `{}` (новая запись в `audit_log`; **фильтруется на сервере** — приходит только подписчикам с ролью `superadmin`).
+
 Формат конверта (`text/event-stream`):
 ```
 event: message.created

@@ -13,6 +13,7 @@ from app.schemas.faq import (
     FaqEntryUpdateIn,
 )
 from app.schemas.pagination import PageOut, make_page
+from app.services.realtime_events import publish_faq_changed
 
 
 class FaqCategoryService:
@@ -23,6 +24,7 @@ class FaqCategoryService:
     async def create(self, data: FaqCategoryCreateIn) -> FaqCategoryOut:
         cat = await self.repo.create(data.name, data.parent_id, data.sort_order)
         await self.session.commit()
+        await publish_faq_changed()
         return FaqCategoryOut.model_validate(cat)
 
     async def list_all(
@@ -42,6 +44,7 @@ class FaqCategoryService:
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(cat, field, value)
         await self.session.commit()
+        await publish_faq_changed()
         return FaqCategoryOut.model_validate(cat)
 
     async def delete(self, cat_id: int) -> None:
@@ -75,6 +78,7 @@ class FaqCategoryService:
 
         await self.repo.delete(cat)
         await self.session.commit()
+        await publish_faq_changed()
 
 
 class FaqEntryService:
@@ -88,6 +92,7 @@ class FaqEntryService:
         await enqueue_source(self.session, "faq", entry.id)
         await self.session.commit()
         await self.session.refresh(entry)
+        await publish_faq_changed()
         return FaqEntryOut.model_validate(entry)
 
     async def update(self, entry_id: int, data: FaqEntryUpdateIn) -> FaqEntryOut:
@@ -100,6 +105,7 @@ class FaqEntryService:
         await enqueue_source(self.session, "faq", entry.id)
         await self.session.commit()
         await self.session.refresh(entry)
+        await publish_faq_changed()
         return FaqEntryOut.model_validate(entry)
 
     async def delete(self, entry_id: int) -> None:
@@ -116,6 +122,7 @@ class FaqEntryService:
         )
         await self.repo.delete(entry)
         await self.session.commit()
+        await publish_faq_changed()
 
     async def list_entries(
         self,

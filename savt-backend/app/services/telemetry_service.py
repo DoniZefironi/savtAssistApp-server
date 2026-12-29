@@ -25,7 +25,7 @@ from app.schemas.telemetry import (
     TelemetryTargetOut,
 )
 from app.services.audit_service import AuditLogger
-from app.services.realtime_events import publish_telemetry_event
+from app.services.realtime_events import publish_registers_changed, publish_telemetry_event
 
 
 # Секрет сверяем через hmac.compare_digest (не "=="), та же логика, что и у
@@ -390,6 +390,7 @@ class AdminRegisterMapService:
         self.audit.log("register_definition.create", "register_definition", obj.id, actor_id, actor_role,
                        {"address": address, "bit": bit, "name": name})
         await self.session.commit()
+        await publish_registers_changed(None)
         return RegisterDefinitionOut.model_validate(obj)
 
     async def update_definition(
@@ -419,6 +420,7 @@ class AdminRegisterMapService:
         # При INSERT та же ситуация не всплывает — SQLAlchemy подтягивает
         # server_default сразу через RETURNING, для UPDATE так не происходит
         await self.session.refresh(obj)
+        await publish_registers_changed(None)
         return RegisterDefinitionOut.model_validate(obj)
 
     async def delete_definition(self, def_id: int, actor_id: int, actor_role: str) -> None:
@@ -429,6 +431,7 @@ class AdminRegisterMapService:
                        {"address": obj.address})
         await self.def_repo.delete(obj)
         await self.session.commit()
+        await publish_registers_changed(None)
 
     async def list_overrides(self, cabinet_id: int) -> list[CabinetRegisterOverrideOut]:
         if await self.cabinet_repo.get_by_id(cabinet_id) is None:
@@ -451,6 +454,7 @@ class AdminRegisterMapService:
         self.audit.log("cabinet_register_override.create", "cabinet", cabinet_id, actor_id, actor_role,
                        {"address": address, "bit": bit, "name": name})
         await self.session.commit()
+        await publish_registers_changed(cabinet_id)
         return CabinetRegisterOverrideOut.model_validate(obj)
 
     async def update_override(
@@ -475,6 +479,7 @@ class AdminRegisterMapService:
         await self.session.commit()
         # см. update_definition выше — updated_at после UPDATE нужно перечитать явно
         await self.session.refresh(obj)
+        await publish_registers_changed(cabinet_id)
         return CabinetRegisterOverrideOut.model_validate(obj)
 
     async def delete_override(self, cabinet_id: int, override_id: int, actor_id: int, actor_role: str) -> None:
@@ -485,3 +490,4 @@ class AdminRegisterMapService:
                        {"address": obj.address})
         await self.override_repo.delete(obj)
         await self.session.commit()
+        await publish_registers_changed(cabinet_id)

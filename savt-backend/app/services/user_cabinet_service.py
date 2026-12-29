@@ -14,6 +14,11 @@ from app.schemas.cabinet import (
     UserCabinetDetailOut, UserCabinetListItemOut, UserCabinetLocationIn, UserCabinetPatchIn,
 )
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import (
+    publish_cabinets_changed,
+    publish_requests_changed,
+    publish_users_changed,
+)
 
 
 class UserCabinetService:
@@ -124,6 +129,7 @@ class UserCabinetService:
             raise AlreadyExistsError("Местоположение ШУ уже указано")
 
         await self.session.commit()
+        await publish_cabinets_changed(cabinet_id, cabinet.project_id)
         return await self.get_cabinet(user_id, cabinet_id)
 
     # Добавление ШУ по фото — в проектной модели это "в моём проекте не хватает
@@ -149,6 +155,7 @@ class UserCabinetService:
             {"project_id": project_id},
         )
         await self.session.commit()
+        await publish_requests_changed("addition", request.id, project_id=project_id)
         return request.id
 
     # Старый QR может указывать сразу на несколько ШУ.
@@ -170,6 +177,7 @@ class UserCabinetService:
             raise AlreadyExistsError(message)
 
         await self.session.commit()
+        await publish_users_changed(user_id, cabinet_id=added[0] if len(added) == 1 else None)
         message = "ШУ успешно добавлен" if len(added) == 1 else f"Добавлено шкафов: {len(added)}"
         return {"status": "linked", "message": message}
 
@@ -190,6 +198,7 @@ class UserCabinetService:
         from app.services.chat_service import ChatService
         archived_chats = await ChatService(self.session).archive_user_cabinet_chats(user_id, cabinet_id)
         await self.session.commit()
+        await publish_users_changed(user_id, cabinet_id=cabinet_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict

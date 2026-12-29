@@ -327,7 +327,10 @@ async def test_telemetry_webhook_is_closed_when_no_secret_is_configured(api, mon
 
 
 @pytest.mark.parametrize("path", [
-    "/operator/events/chats", "/operator/events/chats/1", "/operator/events/cabinets/1/telemetry",
+    "/operator/events/chats",
+    "/operator/events/chats/1",
+    "/operator/events/cabinets/1/telemetry",
+    "/operator/events/updates",
 ])
 async def test_event_streams_need_a_valid_ticket(api, path):
     response = await api.get(path, params={"ticket": "не-билет"})

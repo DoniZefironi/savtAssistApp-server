@@ -20,6 +20,11 @@ from app.schemas.project import (
     ProjectUpdateIn,
 )
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import (
+    publish_cabinets_changed,
+    publish_projects_changed,
+    publish_users_changed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +199,7 @@ class ProjectService:
         self.audit.log("project.update", "project", project_id, actor_id, actor_role, {"fields": list(changed.keys())})
         await self.session.commit()
         await self.session.refresh(project)
+        await publish_projects_changed(project_id)
         return await self.get(project_id)
 
     # Удаление проекта (soft-delete, как у Cabinet). Каскадом удаляются (тем же
@@ -213,6 +219,8 @@ class ProjectService:
         archived_chats += await ChatService(self.session).archive_project_chats(project_id)
 
         await self.session.commit()
+        await publish_projects_changed(project_id)
+        await publish_cabinets_changed(project_id=project_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict
@@ -303,11 +311,18 @@ class ProjectService:
             if project is None or project.deleted_at is not None:
                 raise NotFoundError("Проект не найден")
 
+        old_project_id = cabinet.project_id
         cabinet.project_id = data.project_id
         self.audit.log("cabinet.set_project", "cabinet", cabinet_id, actor_id, actor_role,
                        {"project_id": data.project_id})
 
         await self.session.commit()
+        await publish_cabinets_changed(cabinet_id, data.project_id)
+        if old_project_id != data.project_id:
+            if old_project_id is not None:
+                await publish_projects_changed(old_project_id)
+            if data.project_id is not None:
+                await publish_projects_changed(data.project_id)
 
         # Папка ШУ внутри папки проекта — с тем же шаблоном подпапок. Чат ШУ
         # никогда не создаётся автоматически — только сам пользователь, открыв
@@ -373,6 +388,7 @@ class ProjectService:
         archived_chats = await ChatService(self.session).archive_user_project_chats(user_id, project_id, cabinet_ids)
 
         await self.session.commit()
+        await publish_users_changed(user_id, project_id=project_id)
 
         if archived_chats:
             from app.services.chat_service import chat_summary_dict

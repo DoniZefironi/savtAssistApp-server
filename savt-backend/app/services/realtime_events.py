@@ -1,11 +1,130 @@
-"""Публикация событий чата в event_bus для SSE.
+"""Публикация событий в event_bus для SSE и WebSocket.
 
-Фасад над app.core.event_bus, чтобы chat_service.py, bot_service.py и
-сервисы привязки ШУ не дублировали формат конверта события.
+Фасад над app.core.event_bus, чтобы сервисы не дублировали формат конвертов
+и имена каналов. Все публикации единого потока обновлений админ-панели
+(admin_updates / admin_audit / admin_notifications:{user_id}) выполняются
+best-effort и никогда не ломают основную транзакцию/ответ.
 """
+import logging
 from typing import Any
 
 from app.core.event_bus import event_bus
+
+_log = logging.getLogger(__name__)
+
+ADMIN_UPDATES_CHANNEL = "admin_updates"
+ADMIN_AUDIT_CHANNEL = "admin_audit"
+
+
+def admin_notifications_channel(user_id: int) -> str:
+    return f"admin_notifications:{user_id}"
+
+
+async def _safe_publish(channel: str, event: dict[str, Any]) -> None:
+    try:
+        await event_bus.publish(channel, event)
+    except Exception:
+        _log.warning("realtime_events: не удалось опубликовать %s в канал %s", event.get("type"), channel, exc_info=True)
+
+
+async def publish_admin_update(event_type: str, data: dict[str, Any]) -> None:
+    await _safe_publish(ADMIN_UPDATES_CHANNEL, {"type": event_type, "data": data})
+
+
+async def publish_projects_changed(project_id: int | None = None) -> None:
+    await publish_admin_update("projects.changed", {"project_id": project_id})
+
+
+async def publish_cabinets_changed(
+    cabinet_id: int | None = None,
+    project_id: int | None = None,
+) -> None:
+    await publish_admin_update(
+        "cabinets.changed",
+        {"cabinet_id": cabinet_id, "project_id": project_id},
+    )
+
+
+async def publish_documents_changed(
+    document_id: int | None = None,
+    cabinet_id: int | None = None,
+    project_id: int | None = None,
+) -> None:
+    await publish_admin_update(
+        "documents.changed",
+        {"document_id": document_id, "cabinet_id": cabinet_id, "project_id": project_id},
+    )
+
+
+async def publish_photos_changed(
+    photo_id: int | None = None,
+    cabinet_id: int | None = None,
+    project_id: int | None = None,
+) -> None:
+    await publish_admin_update(
+        "photos.changed",
+        {"photo_id": photo_id, "cabinet_id": cabinet_id, "project_id": project_id},
+    )
+
+
+async def publish_requests_changed(
+    kind: str,
+    request_id: int | None = None,
+    *,
+    cabinet_id: int | None = None,
+    project_id: int | None = None,
+) -> None:
+    await publish_admin_update(
+        "requests.changed",
+        {"kind": kind, "id": request_id, "cabinet_id": cabinet_id, "project_id": project_id},
+    )
+
+
+async def publish_reclamations_changed(reclamation_id: int | None = None) -> None:
+    await publish_admin_update("reclamations.changed", {"reclamation_id": reclamation_id})
+
+
+async def publish_users_changed(
+    user_id: int | None = None,
+    *,
+    project_id: int | None = None,
+    cabinet_id: int | None = None,
+) -> None:
+    await publish_admin_update(
+        "users.changed",
+        {"user_id": user_id, "project_id": project_id, "cabinet_id": cabinet_id},
+    )
+
+
+async def publish_kb_changed(article_id: int | None = None) -> None:
+    await publish_admin_update("kb.changed", {"article_id": article_id})
+
+
+async def publish_faq_changed() -> None:
+    await publish_admin_update("faq.changed", {})
+
+
+async def publish_tags_changed(scope: str | None = None) -> None:
+    await publish_admin_update("tags.changed", {"scope": scope})
+
+
+async def publish_registers_changed(cabinet_id: int | None = None) -> None:
+    await publish_admin_update("registers.changed", {"cabinet_id": cabinet_id})
+
+
+async def publish_settings_changed() -> None:
+    await publish_admin_update("settings.changed", {})
+
+
+async def publish_notification_changed(user_id: int) -> None:
+    await _safe_publish(
+        admin_notifications_channel(user_id),
+        {"type": "notification.changed", "data": {"user_id": user_id}},
+    )
+
+
+async def publish_audit_created() -> None:
+    await _safe_publish(ADMIN_AUDIT_CHANNEL, {"type": "audit.created", "data": {}})
 
 
 async def publish_message_created(chat_id: int, message: dict[str, Any]) -> None:

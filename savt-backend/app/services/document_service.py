@@ -14,6 +14,11 @@ from app.repositories.user import UserRepository
 from app.services import project_folder_service
 from app.services.audit_service import AuditLogger
 from app.services.index_queue import enqueue_source
+from app.services.realtime_events import (
+    publish_documents_changed,
+    publish_photos_changed,
+    publish_requests_changed,
+)
 from app.services.request_resolution import ensure_pending, resolve_request
 from app.services.upload_service import UPLOAD_ROOT
 from app.schemas.documents import (
@@ -80,6 +85,7 @@ class AdminDocumentService:
         await enqueue_source(self.session, "document", doc.id)
         await self.session.commit()
         await self.session.refresh(doc)
+        await publish_documents_changed(doc.id, cabinet_id, project_id)
         project_folder_service.schedule_document_mirror(doc.id)
         return DocumentOut.model_validate(doc)
 
@@ -102,6 +108,7 @@ class AdminDocumentService:
                 await enqueue_source(self.session, "document", doc_id)
             await self.session.commit()
             await self.session.refresh(doc)
+            await publish_documents_changed(doc.id, doc.cabinet_id, doc.project_id)
         return DocumentOut.model_validate(doc)
 
     async def list_documents(
@@ -157,6 +164,7 @@ class AdminDocumentService:
         cabinet_id, project_id, title, file_url = doc.cabinet_id, doc.project_id, doc.title, doc.file_url
         await self.doc_repo.delete(doc)
         await self.session.commit()
+        await publish_documents_changed(doc_id, cabinet_id, project_id)
         project_folder_service.schedule_document_removal(
             cabinet_id=cabinet_id, project_id=project_id, title=title, file_url=file_url,
         )
@@ -179,6 +187,7 @@ class AdminDocumentService:
         )
         await self.session.commit()
         await self.session.refresh(photo)
+        await publish_photos_changed(photo.id, cabinet_id, project_id)
         return PhotoOut.model_validate(photo)
 
     async def list_photos(
@@ -212,6 +221,7 @@ class AdminDocumentService:
             setattr(photo, field, value)
         await self.session.commit()
         await self.session.refresh(photo)
+        await publish_photos_changed(photo.id, photo.cabinet_id, photo.project_id)
         return PhotoOut.model_validate(photo)
 
     async def delete_photo(self, photo_id: int) -> None:
@@ -221,6 +231,7 @@ class AdminDocumentService:
         cabinet_id, project_id, nas_filename = photo.cabinet_id, photo.project_id, photo.nas_filename
         await self.photo_repo.delete(photo)
         await self.session.commit()
+        await publish_photos_changed(photo_id, cabinet_id, project_id)
         project_folder_service.schedule_photo_removal(
             cabinet_id=cabinet_id, project_id=project_id, nas_filename=nas_filename,
         )
@@ -280,6 +291,7 @@ class AdminDocumentService:
         self.audit.log("document_request.approve", "document_request", request_id, admin_id, actor_role,
                        {"user_id": req.user_id, "document_id": req.document_id})
         await self.session.commit()
+        await publish_requests_changed("document", request_id, cabinet_id=req.cabinet_id, project_id=req.project_id)
         await self._notify(req.user_id, "Доступ к документу открыт",
                            data.admin_response or "Документ доступен для скачивания",
                            {"type": "document_request", "document_id": str(req.document_id)})
@@ -295,6 +307,7 @@ class AdminDocumentService:
         self.audit.log("document_request.reject", "document_request", request_id, admin_id, actor_role,
                        {"user_id": req.user_id, "reason": data.admin_response})
         await self.session.commit()
+        await publish_requests_changed("document", request_id, cabinet_id=req.cabinet_id, project_id=req.project_id)
         await self._notify(req.user_id, "Заявка на доступ к документу отклонена",
                            data.admin_response, {"type": "document_request"})
 
@@ -479,4 +492,5 @@ class UserDocumentService:
             {"document_id": doc_id, "doc_type": doc.doc_type},
         )
         await self.session.commit()
+        await publish_requests_changed("document", req.id, cabinet_id=doc.cabinet_id, project_id=doc.project_id)
         return req.id

@@ -8,9 +8,9 @@ from app.core.stream_tickets import SCOPE_OPERATOR
 RECHECK_SECONDS = 60
 
 
-async def may_stream(user_id: int, scope: str) -> bool:
-    """Пользователь существует и активен, а для операторских потоков он всё ещё оператор,
-    администратор или суперадмин."""
+async def get_stream_staff_role(user_id: int) -> str | None:
+    """Возвращает имя роли сотрудника ('operator'/'admin'/'superadmin'), если пользователь
+    существует, активен и обладает правами сотрудника; иначе None."""
     from app.database import AsyncSessionLocal
     from app.models.role import Role
     from app.repositories.user import UserRepository
@@ -18,8 +18,22 @@ async def may_stream(user_id: int, scope: str) -> bool:
     async with AsyncSessionLocal() as session:
         user = await UserRepository(session).get_by_id(user_id)
         if user is None or not user.is_active:
-            return False
-        if scope != SCOPE_OPERATOR:
-            return True
+            return None
         role = await session.get(Role, user.role_id)
-        return role is not None and role.name in STAFF_ROLE_NAMES
+        if role is None or role.name not in STAFF_ROLE_NAMES:
+            return None
+        return role.name
+
+
+async def may_stream(user_id: int, scope: str) -> bool:
+    """Пользователь существует и активен, а для операторских потоков он всё ещё оператор,
+    администратор или суперадмин."""
+    if scope == SCOPE_OPERATOR:
+        return await get_stream_staff_role(user_id) is not None
+
+    from app.database import AsyncSessionLocal
+    from app.repositories.user import UserRepository
+
+    async with AsyncSessionLocal() as session:
+        user = await UserRepository(session).get_by_id(user_id)
+        return user is not None and bool(user.is_active)

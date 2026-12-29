@@ -11,6 +11,7 @@ from app.database import AsyncSessionLocal
 from app.models.bitrix_deal_sync_state import BitrixDealSyncState
 from app.schemas.chat import MessageCreateIn
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_projects_changed
 from app.utils.log_safe import form_keys
 
 _log = logging.getLogger(__name__)
@@ -252,7 +253,12 @@ async def _sync_contacts(session, project, deal_id: str) -> None:
 
 
 async def upsert_project_from_deal(
-    session, deal: dict, *, missing_only: bool = False, audit_actor: tuple[int, str] | None = None,
+    session,
+    deal: dict,
+    *,
+    missing_only: bool = False,
+    audit_actor: tuple[int, str] | None = None,
+    emit_events: bool = True,
 ):
     """Создаёт/обновляет Project по сделке Bitrix.
     Возвращает (project, created): project=None, если номер проекта не определился —
@@ -318,6 +324,8 @@ async def upsert_project_from_deal(
             project_folder_service.schedule_folder_sync(existing.id)
         if deal_id:
             await _sync_contacts(session, existing, deal_id)
+        if emit_events:
+            await publish_projects_changed(existing.id)
         return existing, False
 
     try:
@@ -347,6 +355,8 @@ async def upsert_project_from_deal(
     project_folder_service.schedule_folder_creation(project.id)
     if deal_id:
         await _sync_contacts(session, project, deal_id)
+    if emit_events:
+        await publish_projects_changed(project.id)
     return project, True
 
 
@@ -409,7 +419,9 @@ async def reconcile_recent_bitrix_deals() -> None:
                         continue
                     try:
                         async with AsyncSessionLocal() as session:
-                            project, created = await upsert_project_from_deal(session, deal, missing_only=True)
+                            project, created = await upsert_project_from_deal(
+                                session, deal, missing_only=True, emit_events=False,
+                            )
                         if project is None:
                             failed += 1
                         elif created:
@@ -437,6 +449,8 @@ async def reconcile_recent_bitrix_deals() -> None:
             set_=values,
         ))
         await session.commit()
+    if created_count > 0:
+        await publish_projects_changed(None)
 
 async def handle_reclamation_webhook(form: dict) -> None:
     """Обрабатывает ONCRMDYNAMICITEMUPDATE — общее событие на изменение

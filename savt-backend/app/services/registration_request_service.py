@@ -15,6 +15,7 @@ from app.schemas.auth import (
 from app.schemas.pagination import PageOut, make_page
 from app.schemas.requests import RejectRequestIn
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_requests_changed, publish_users_changed
 from app.services.request_resolution import ensure_pending, next_fake_request_id, resolve_request
 
 
@@ -62,6 +63,7 @@ class RegistrationRequestService:
             {"phone": data.phone, "user_type": data.user_type},
         )
         await self.session.commit()
+        await publish_requests_changed("registration", req.id)
         return RegistrationRequestOut(id=req.id, status=req.status, created_at=req.created_at)
 
     async def list_requests(
@@ -134,6 +136,8 @@ class RegistrationRequestService:
         self.audit.log("registration_request.approve", "registration_request", request_id,
                        admin_id, actor_role, {"phone": req.phone, "created_user_id": user.id})
         await self.session.commit()
+        await publish_requests_changed("registration", request_id)
+        await publish_users_changed(user.id)
 
         if support_chat is not None:
             from app.services.realtime_events import publish_chat_created
@@ -152,3 +156,4 @@ class RegistrationRequestService:
         self.audit.log("registration_request.reject", "registration_request", request_id,
                        admin_id, actor_role, {"phone": req.phone, "reason": data.admin_response})
         await self.session.commit()
+        await publish_requests_changed("registration", request_id)

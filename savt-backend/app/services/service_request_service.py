@@ -17,6 +17,7 @@ from app.schemas.service_requests import (
     ServiceRequestStatusIn,
 )
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_requests_changed
 
 _log = logging.getLogger(__name__)
 
@@ -161,6 +162,9 @@ def _sync_to_bitrix(
                 if req is not None:
                     req.bitrix_task_id = task_id
                     await session.commit()
+                    await publish_requests_changed(
+                        "service", request_id, cabinet_id=req.cabinet_id, project_id=req.project_id,
+                    )
         except Exception:
             _log.exception("Failed to save bitrix_task_id for service request %s", request_id)
 
@@ -385,6 +389,7 @@ class ServiceRequestService:
 
         await self.session.commit()
         await self.session.refresh(req)
+        await publish_requests_changed("service", req.id, cabinet_id=data.cabinet_id, project_id=data.project_id)
 
         from app.services.realtime_events import publish_chat_created
         await publish_chat_created(chat.id, chat_summary_dict(chat))
@@ -462,6 +467,8 @@ class ServiceRequestService:
                            {"old_status": old_status, "new_status": data.status})
         await self.session.commit()
         await self.session.refresh(req)
+        if old_status != req.status:
+            await publish_requests_changed("service", req.id, cabinet_id=req.cabinet_id, project_id=req.project_id)
 
         # sync_to_bitrix=False — когда статус только что пришёл ИЗ Bitrix (см.
         # sync_statuses_from_bitrix), иначе он тут же уйдёт обратно по кругу

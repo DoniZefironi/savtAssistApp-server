@@ -14,6 +14,7 @@ from app.schemas.auth import (
 from app.schemas.pagination import PageOut, make_page
 from app.schemas.requests import RejectRequestIn
 from app.services.audit_service import AuditLogger
+from app.services.realtime_events import publish_requests_changed
 from app.services.request_resolution import ensure_pending, next_fake_request_id, resolve_request
 
 
@@ -58,6 +59,7 @@ class PasswordResetRequestService:
             "password_reset_request.create", "password_reset_request", req.id, user.id, "user", {},
         )
         await self.session.commit()
+        await publish_requests_changed("password_reset", req.id)
         return PasswordResetRequestOut(id=req.id, status=req.status, created_at=req.created_at)
 
     # --- Администратор ---
@@ -127,6 +129,7 @@ class PasswordResetRequestService:
             admin_id, actor_role, {"user_id": req.user_id},
         )
         await self.session.commit()
+        await publish_requests_changed("password_reset", request_id)
 
         from app.services.notification_service import NotificationService
         await NotificationService(self.session).send(
@@ -154,6 +157,7 @@ class PasswordResetRequestService:
             admin_id, actor_role, {"user_id": req.user_id, "reason": data.admin_response},
         )
         await self.session.commit()
+        await publish_requests_changed("password_reset", request_id)
 
         from app.services.notification_service import NotificationService
         await NotificationService(self.session).send(

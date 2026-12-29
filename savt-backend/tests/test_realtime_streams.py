@@ -25,13 +25,18 @@ def _auth(user, role):
 def streaming_allowed(monkeypatch):
     """Тикеты тут выдаются несуществующим пользователям, а настоящая проверка прав по базе
     проверяется отдельно (см. конец файла); по умолчанию поток разрешён."""
-    state = SimpleNamespace(allowed=True, calls=[])
+    state = SimpleNamespace(allowed=True, role="operator", calls=[])
 
     async def may_stream(user_id, scope):
         state.calls.append((user_id, scope))
         return state.allowed
 
+    async def get_stream_staff_role(user_id):
+        state.calls.append((user_id, SCOPE_OPERATOR))
+        return state.role if state.allowed else None
+
     monkeypatch.setattr(operator_events, "may_stream", may_stream)
+    monkeypatch.setattr(operator_events, "get_stream_staff_role", get_stream_staff_role)
     monkeypatch.setattr(user_events, "may_stream", may_stream)
     return state
 
@@ -60,7 +65,12 @@ async def test_each_kind_of_user_gets_a_ticket_of_its_own_scope(api, make_user):
     assert operator_ticket.status_code == 200 and forbidden.status_code == 403
 
 
-@pytest.mark.parametrize("path", ["/operator/events/chats", "/operator/events/chats/1", "/operator/events/cabinets/1/telemetry"])
+@pytest.mark.parametrize("path", [
+    "/operator/events/chats",
+    "/operator/events/chats/1",
+    "/operator/events/cabinets/1/telemetry",
+    "/operator/events/updates",
+])
 async def test_operator_streams_reject_a_foreign_scope_ticket(api, path):
     user_ticket = issue_ticket(1, SCOPE_USER)
 
@@ -400,6 +410,7 @@ async def test_streams_refuse_a_user_who_may_no_longer_stream(streaming_allowed)
     for open_stream in (
         lambda ticket: operator_events.stream_operator_chats(request, ticket=ticket),
         lambda ticket: operator_events.stream_cabinet_telemetry(request, 8, ticket=ticket),
+        lambda ticket: operator_events.stream_admin_updates(request, ticket=ticket),
     ):
         with pytest.raises(AuthenticationError):
             await open_stream(issue_ticket(5, SCOPE_OPERATOR))
@@ -466,3 +477,163 @@ async def test_streaming_right_is_read_from_the_database(own_session, make_user)
     for user in staff.values():
         assert await may_stream(user.id, SCOPE_OPERATOR) and await may_stream(user.id, SCOPE_USER)
     assert not await may_stream(blocked_operator.id, SCOPE_OPERATOR)
+
+
+# --- Единый SSE-поток обновлений админ-панели (/operator/events/updates) ---
+
+async def test_admin_updates_stream_delivers_all_domain_events_and_pings(monkeypatch, streaming_allowed):
+    monkeypatch.setattr(operator_events, "_HEARTBEAT_SECONDS", 0.02)
+    streaming_allowed.role = "admin"
+    request = _Request()
+    resp = await operator_events.stream_admin_updates(request, ticket=issue_ticket(50, SCOPE_OPERATOR))
+    stream = resp.body_iterator
+
+    try:
+        connected = await stream.__anext__()
+        assert connected == 'event: connected\ndata: {"type": "connected"}\n\n'
+        assert _subscribers(realtime_events.ADMIN_UPDATES_CHANNEL) >= 1
+        assert _subscribers(realtime_events.admin_notifications_channel(50)) == 1
+        assert _subscribers(realtime_events.ADMIN_AUDIT_CHANNEL) == 0
+
+        await realtime_events.publish_projects_changed(10)
+        await realtime_events.publish_cabinets_changed(20, 10)
+        await realtime_events.publish_documents_changed(30, 20, 10)
+        await realtime_events.publish_photos_changed(40, 20, 10)
+        await realtime_events.publish_requests_changed("service", 50, cabinet_id=20, project_id=10)
+        await realtime_events.publish_reclamations_changed(60)
+        await realtime_events.publish_users_changed(70, project_id=10, cabinet_id=20)
+        await realtime_events.publish_kb_changed(80)
+        await realtime_events.publish_faq_changed()
+        await realtime_events.publish_tags_changed("document")
+        await realtime_events.publish_registers_changed(20)
+        await realtime_events.publish_settings_changed()
+
+        expected = [
+            ("projects.changed", {"project_id": 10}),
+            ("cabinets.changed", {"cabinet_id": 20, "project_id": 10}),
+            ("documents.changed", {"document_id": 30, "cabinet_id": 20, "project_id": 10}),
+            ("photos.changed", {"photo_id": 40, "cabinet_id": 20, "project_id": 10}),
+            ("requests.changed", {"kind": "service", "id": 50, "cabinet_id": 20, "project_id": 10}),
+            ("reclamations.changed", {"reclamation_id": 60}),
+            ("users.changed", {"user_id": 70, "project_id": 10, "cabinet_id": 20}),
+            ("kb.changed", {"article_id": 80}),
+            ("faq.changed", {}),
+            ("tags.changed", {"scope": "document"}),
+            ("registers.changed", {"cabinet_id": 20}),
+            ("settings.changed", {}),
+        ]
+        for exp_type, exp_data in expected:
+            chunk = await stream.__anext__()
+            assert chunk.startswith(f"event: {exp_type}\ndata: ")
+            payload = json.loads(chunk.split("data: ", 1)[1].strip())
+            assert payload == {"type": exp_type, "data": exp_data}
+
+        assert await stream.__anext__() == ": ping\n\n"
+    finally:
+        await stream.aclose()
+
+    assert _subscribers(realtime_events.admin_notifications_channel(50)) == 0
+
+
+async def test_admin_updates_stream_filters_audit_and_notifications_server_side(monkeypatch, streaming_allowed):
+    monkeypatch.setattr(operator_events, "_HEARTBEAT_SECONDS", 0.02)
+
+    # 1) operator (user 61) и superadmin (user 62) одновременно подключены
+    streaming_allowed.role = "operator"
+    op_resp = await operator_events.stream_admin_updates(_Request(), ticket=issue_ticket(61, SCOPE_OPERATOR))
+    op_stream = op_resp.body_iterator
+
+    streaming_allowed.role = "superadmin"
+    sa_resp = await operator_events.stream_admin_updates(_Request(), ticket=issue_ticket(62, SCOPE_OPERATOR))
+    sa_stream = sa_resp.body_iterator
+
+    try:
+        assert "event: connected" in await op_stream.__anext__()
+        assert "event: connected" in await sa_stream.__anext__()
+
+        # Аудит идёт только superadmin, оператору не приходит
+        await realtime_events.publish_audit_created()
+        # Персональное уведомление для user 61 — только 61, не 62
+        await realtime_events.publish_notification_changed(61)
+        # Персональное уведомление для user 62 — только 62, не 61
+        await realtime_events.publish_notification_changed(62)
+
+        op_evt = await op_stream.__anext__()
+        assert op_evt.startswith("event: notification.changed\n")
+        assert json.loads(op_evt.split("data: ", 1)[1]) == {
+            "type": "notification.changed", "data": {"user_id": 61},
+        }
+        # Следующий элемент у оператора — ping (никаких audit.created или чужих уведомлений)
+        assert await op_stream.__anext__() == ": ping\n\n"
+
+        sa_evt1 = await sa_stream.__anext__()
+        assert sa_evt1.startswith("event: audit.created\n")
+        assert json.loads(sa_evt1.split("data: ", 1)[1]) == {"type": "audit.created", "data": {}}
+
+        sa_evt2 = await sa_stream.__anext__()
+        assert sa_evt2.startswith("event: notification.changed\n")
+        assert json.loads(sa_evt2.split("data: ", 1)[1]) == {
+            "type": "notification.changed", "data": {"user_id": 62},
+        }
+        assert await sa_stream.__anext__() == ": ping\n\n"
+    finally:
+        await op_stream.aclose()
+        await sa_stream.aclose()
+
+
+async def test_admin_updates_stream_drops_audit_when_superadmin_demoted(monkeypatch, streaming_allowed):
+    monkeypatch.setattr(operator_events, "_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(operator_events, "RECHECK_SECONDS", 0.02)
+    streaming_allowed.role = "superadmin"
+    resp = await operator_events.stream_admin_updates(_Request(), ticket=issue_ticket(63, SCOPE_OPERATOR))
+    stream = resp.body_iterator
+    try:
+        assert "event: connected" in await stream.__anext__()
+        assert _subscribers(realtime_events.ADMIN_AUDIT_CHANNEL) == 1
+
+        streaming_allowed.role = "admin"
+        await asyncio.sleep(0.04)
+        assert await stream.__anext__() == ": ping\n\n"
+        assert _subscribers(realtime_events.ADMIN_AUDIT_CHANNEL) == 0
+    finally:
+        await stream.aclose()
+
+
+async def test_admin_update_publishers_are_best_effort(monkeypatch):
+    async def broken_publish(channel, event):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(realtime_events.event_bus, "publish", broken_publish)
+    # Ни один паблишер не должен ронять вызывающий код
+    await realtime_events.publish_projects_changed(1)
+    await realtime_events.publish_notification_changed(1)
+    await realtime_events.publish_audit_created()
+
+
+async def test_mutations_publish_admin_updates_and_audit_on_commit(db_session):
+    from app.schemas.tags import TagCreateIn
+    from app.services.audit_service import AuditLogger
+    from app.services.tag_service import TagService
+
+    updates_q = await event_bus.subscribe(realtime_events.ADMIN_UPDATES_CHANNEL)
+    audit_q = await event_bus.subscribe(realtime_events.ADMIN_AUDIT_CHANNEL)
+    try:
+        tag = await TagService(db_session).create(TagCreateIn(name="sse-test-tag", scope="document"))
+        evt = updates_q.get_nowait()
+        assert evt == {"type": "tags.changed", "data": {"scope": "document"}}
+
+        # Rollback не должен публиковать audit.created
+        AuditLogger(db_session).log("test.rollback", "tag", tag.id, None, "admin", {})
+        await db_session.flush()
+        await db_session.rollback()
+        await asyncio.sleep(0.02)
+        assert audit_q.empty()
+
+        # Commit должен опубликовать ровно одно audit.created
+        AuditLogger(db_session).log("test.commit", "tag", tag.id, None, "admin", {})
+        await db_session.commit()
+        await _until(lambda: not audit_q.empty())
+        assert audit_q.get_nowait() == {"type": "audit.created", "data": {}}
+    finally:
+        await event_bus.unsubscribe(realtime_events.ADMIN_UPDATES_CHANNEL, updates_q)
+        await event_bus.unsubscribe(realtime_events.ADMIN_AUDIT_CHANNEL, audit_q)

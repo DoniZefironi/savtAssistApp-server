@@ -1,10 +1,42 @@
+import asyncio
 from datetime import datetime
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
 from app.repositories.audit import AuditRepository
 from app.schemas.audit import AuditLogOut
 from app.schemas.pagination import PageOut, make_page
+
+_AUDIT_EVENT_FLAG = "_emit_audit_created"
+
+
+# Автоматическая публикация audit.created после успешного commit любой
+# транзакции, добавившей хотя бы одну запись AuditLog (через AuditLogger или
+# напрямую через session.add(AuditLog(...))). На rollback флаг сбрасывается,
+# а при пачке записей в одном коммите уходит ровно одно событие.
+@event.listens_for(Session, "after_flush")
+def _mark_audit_created(session: Session, _flush_context) -> None:
+    if any(isinstance(obj, AuditLog) for obj in session.new):
+        session.info[_AUDIT_EVENT_FLAG] = True
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _clear_audit_flag(session: Session, _previous_transaction) -> None:
+    session.info.pop(_AUDIT_EVENT_FLAG, None)
+
+
+@event.listens_for(Session, "after_commit")
+def _publish_audit_after_commit(session: Session) -> None:
+    if not session.info.pop(_AUDIT_EVENT_FLAG, False):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    from app.services.realtime_events import publish_audit_created
+    loop.create_task(publish_audit_created())
 
 
 class AuditLogger:

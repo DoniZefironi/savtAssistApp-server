@@ -19,6 +19,7 @@ from app.schemas.kb import (
 )
 from app.schemas.pagination import PageOut, make_page
 from app.schemas.tags import TagOut
+from app.services.realtime_events import publish_kb_changed
 from app.services.upload_service import UPLOAD_ROOT, save_attachment_with_meta
 
 
@@ -37,6 +38,7 @@ class KbCategoryService:
             sort_order=data.sort_order,
         )
         await self.session.commit()
+        await publish_kb_changed(None)
         return KbCategoryOut.model_validate(cat)
 
     async def list_all(
@@ -56,6 +58,7 @@ class KbCategoryService:
         for field, value in data.model_dump(exclude_unset=True).items():
             setattr(cat, field, value)
         await self.session.commit()
+        await publish_kb_changed(None)
         return KbCategoryOut.model_validate(cat)
 
     async def delete(self, cat_id: int) -> None:
@@ -89,6 +92,7 @@ class KbCategoryService:
 
         await self.repo.delete(cat)
         await self.session.commit()
+        await publish_kb_changed(None)
 
 
 class KbArticleService:
@@ -106,6 +110,7 @@ class KbArticleService:
         await enqueue_source(self.session, "kb_article", article.id)
         await self.session.commit()
         await self.session.refresh(article)
+        await publish_kb_changed(article.id)
         return await self._to_detail(article)
 
     async def update(self, article_id: int, data: KbArticleUpdateIn) -> KbArticleDetailOut:
@@ -120,6 +125,7 @@ class KbArticleService:
         await enqueue_source(self.session, "kb_article", article.id)
         await self.session.commit()
         await self.session.refresh(article)
+        await publish_kb_changed(article.id)
         return await self._to_detail(article)
 
     async def delete(self, article_id: int) -> None:
@@ -136,6 +142,7 @@ class KbArticleService:
         )
         await self.repo.delete(article)
         await self.session.commit()
+        await publish_kb_changed(article_id)
 
     async def list_articles(
         self,
@@ -208,6 +215,7 @@ class KbArticleService:
         await enqueue_source(self.session, "kb_article", article_id)
         await self.session.commit()
         await self.session.refresh(att)
+        await publish_kb_changed(article_id)
         return KbAttachmentOut.model_validate(att)
 
     async def delete_attachment(self, article_id: int, att_id: int) -> None:
@@ -217,6 +225,7 @@ class KbArticleService:
         await self.repo.delete_attachment(att)
         await enqueue_source(self.session, "kb_article", article_id)
         await self.session.commit()
+        await publish_kb_changed(article_id)
 
     async def download_attachment(self, article_id: int, att_id: int) -> tuple[Path, str, str]:
         att = await self.repo.get_attachment(att_id)

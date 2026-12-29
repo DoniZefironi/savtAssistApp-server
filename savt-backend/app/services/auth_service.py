@@ -160,6 +160,8 @@ class AuthService:
         # Выдаем токен
         access, refresh = await self._issue_tokens(user, user_agent, ip_address)
         await self.session.commit()
+        from app.services.realtime_events import publish_users_changed
+        await publish_users_changed(user.id)
 
         if support_chat is not None:
             from app.services.realtime_events import publish_chat_created
@@ -494,6 +496,8 @@ class AuthService:
         if contact_phone is not None:
             user.contact_phone = contact_phone
         await self.session.commit()
+        from app.services.realtime_events import publish_users_changed
+        await publish_users_changed(user.id)
         return user
 
     # Отдельная ручка, а не email=None через update_profile выше: там None
@@ -502,6 +506,8 @@ class AuthService:
     async def delete_email(self, user: User) -> User:
         user.email = None
         await self.session.commit()
+        from app.services.realtime_events import publish_users_changed
+        await publish_users_changed(user.id)
         return user
 
     # Смена номера телефона живёт в app/services/phone_change_service.py и идёт

@@ -1,6 +1,8 @@
+import asyncio
+import json
 import logging
 # для управления ресурсами, требующих логики запуска и разборки, в текущем случае соединение с бд и кэши
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 # планировщик, модуль используется для планирования задач в приложении, которые используют модуль asyncio
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 # фреймворк для создания апи и библиотека для запросов
@@ -145,6 +147,48 @@ async def _orphan_files_job() -> None:
         await run_cleanup(session)
 
 
+# Слушатель Postgres NOTIFY('admin_updates') — принимает межпроцессные сигналы
+# от отдельного контейнера index-worker (завершение индексации документов/БЗ/FAQ)
+# и пересылает их в in-memory event_bus для SSE-потока /operator/events/updates.
+async def _pg_notify_listener() -> None:
+    raw_url = settings.database_url
+    if not raw_url.startswith("postgresql"):
+        return
+    dsn = raw_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+    import asyncpg
+    from app.services.realtime_events import ADMIN_UPDATES_CHANNEL, _safe_publish
+
+    loop = asyncio.get_running_loop()
+
+    def _on_notify(_conn, _pid, _channel, payload: str) -> None:
+        try:
+            event = json.loads(payload)
+            if isinstance(event, dict) and isinstance(event.get("type"), str):
+                loop.create_task(_safe_publish(ADMIN_UPDATES_CHANNEL, event))
+        except Exception:
+            logger.warning("pg_notify: некорректный payload: %r", payload[:200])
+
+    while True:
+        conn = None
+        try:
+            conn = await asyncpg.connect(dsn)
+            await conn.add_listener(ADMIN_UPDATES_CHANNEL, _on_notify)
+            # Ждём отмены задачи или разрыва соединения (check каждые 30с)
+            while not conn.is_closed():
+                await asyncio.sleep(30)
+                await conn.execute("SELECT 1")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("pg_notify listener: переподключение через 5с", exc_info=True)
+            await asyncio.sleep(5)
+        finally:
+            if conn is not None and not conn.is_closed():
+                with suppress(Exception):
+                    await conn.close()
+
+
 # жизненный цикл приложения, выполняется один раз при старте и один раз при остановке
 # проверка БД, инициализация файрбазе, системный пользователь-бот, регистрация всех фоновых задач, корректное закрытие ресурсов
 @asynccontextmanager
@@ -195,10 +239,14 @@ async def lifespan(app: FastAPI):
 
     # приложение работает
     scheduler.start()
+    pg_notify_task = asyncio.create_task(_pg_notify_listener())
 
     yield
 
     # при остановке приложения останавливает и закрывает пул соединений с БД
+    pg_notify_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await pg_notify_task
     scheduler.shutdown()
     await engine.dispose()
 
