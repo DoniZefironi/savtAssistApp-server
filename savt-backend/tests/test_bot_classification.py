@@ -82,7 +82,7 @@ def test_classify_ignores_vision_photo_block_and_questions():
 
 # --- _operator_intent: ответ на предложение позвать оператора ---
 
-@pytest.mark.parametrize("text", ["да", "ага", "нужно", "оператора"])
+@pytest.mark.parametrize("text", ["да", "ага", "нужно", "оператора", "не, давай оператоора", "нет, позови оператора"])
 def test_operator_intent_want(text):
     assert _operator_intent(text) == "want"
 
@@ -106,6 +106,8 @@ def test_operator_intent_unrelated_text_returns_none():
 
 def test_explicit_request_with_operator_word():
     assert _explicit_operator_request("позовите оператора") is True
+    assert _explicit_operator_request("не, давай оператоора") is True
+    assert _explicit_operator_request("нет, позови оператора") is True
 
 
 def test_explicit_request_bare_verb_without_operator_word():
@@ -135,6 +137,8 @@ def test_explicit_request_no_operator_words_at_all():
 
 def test_bare_request_pure_filler_and_operator_words():
     assert _is_bare_operator_request("ай вызывай оператора мне") is True
+    assert _is_bare_operator_request("не, давай оператоора") is True
+    assert _is_bare_operator_request("нет, позови оператора") is True
 
 
 def test_bare_request_single_verb():

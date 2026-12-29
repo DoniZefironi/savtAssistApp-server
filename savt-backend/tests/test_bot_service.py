@@ -577,6 +577,36 @@ async def test_search_query_expands_industrial_slang_synonyms(
     assert env.completions[0].messages[-1]["text"].endswith(f"Вопрос пользователя: {text}")
 
 
+async def test_bare_interrogative_after_greeting_asks_for_clarification_without_llm(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    await say(chat, user, "привет")
+    db_session.add(Message(chat_id=chat.id, sender_id=bot_id, text=bot_service._GREETING_REPLY_RU))
+    await db_session.flush()
+    await say(chat, user, "где?")
+
+    await bot_service.handle_message(db_session, chat.id, "где?")
+
+    assert env.completions == [] and env.searched == []
+    assert (await _bot_texts(db_session, chat, bot_id))[-1] == bot_service._CLARIFY_EMPTY_REPLY
+
+
+async def test_ungrounded_phone_or_email_is_blocked_and_offers_operator(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    env.answer = "Телефон: +375 17 290-00-00, почта: info@savt.by"
+    await say(chat, user, "Какие контакты у производителя?")
+
+    await bot_service.handle_message(db_session, chat.id, "Какие контакты у производителя?")
+
+    assert (await _bot_texts(db_session, chat, bot_id))[-1] == bot_service._NO_ANSWER_REPLY
+    assert chat.bot_offered_operator is True
+
+
 # --- handle_message: решение проблемы ---
 
 async def test_thanks_resolve_an_open_problem(db_session, env, make_user, make_chat, say, bot_id):
