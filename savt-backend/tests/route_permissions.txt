@@ -15,6 +15,7 @@ POST   /admin/cabinet-requests/additions/{request_id}/approve  operator
 POST   /admin/cabinet-requests/additions/{request_id}/reject  operator
 GET    /admin/cabinets  operator
 POST   /admin/cabinets  admin
+POST   /admin/cabinets/decode-code  operator
 GET    /admin/cabinets/geo  operator
 DELETE /admin/cabinets/{cabinet_id}  admin
 GET    /admin/cabinets/{cabinet_id}  operator

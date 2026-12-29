@@ -22,6 +22,10 @@ os.environ["STATIC_LINK_SECRET"] = ""
 # своё (create_only, 26), а тесты проверяют оба режима и сами их выставляют
 os.environ["PROJECT_FOLDERS_MODE"] = "full"
 os.environ["PROJECT_FOLDERS_YEARS"] = ""
+# Ключ Fernet для шифрования unique_code проектов и ШУ — нужен тестам создания ШУ
+# даже в чистом окружении без локального .env (тест отсутствующего ключа подменяет его сам)
+from cryptography.fernet import Fernet as _Fernet
+os.environ.setdefault("BITRIX_PROJECT_CODE_KEY", _Fernet.generate_key().decode("ascii"))
 
 import pytest
 import pytest_asyncio

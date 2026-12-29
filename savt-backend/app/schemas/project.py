@@ -126,7 +126,7 @@ class UserProjectDetailOut(BaseModel):
 
 
 class AddProjectByQrIn(BaseModel):
-    qr_data: str = Field(..., min_length=1, max_length=200)
+    qr_data: str = Field(..., min_length=1, max_length=400)
 
     def parse_unique_code(self) -> str:
         # Два формата живут параллельно: savt://project/ в кур-коде сканируется
@@ -147,7 +147,10 @@ class AddProjectByQrOut(BaseModel):
 
 
 class DecodeProjectCodeIn(BaseModel):
-    code: str = Field(..., min_length=1, max_length=200)
+    code: str = Field(..., min_length=1, max_length=400)
+
+    def parse_code(self) -> str:
+        return AddProjectByQrIn(qr_data=self.code).parse_unique_code()
 
 
 class DecodeProjectCodeOut(BaseModel):

@@ -1,5 +1,3 @@
-import secrets
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AlreadyExistsError, NotFoundError
@@ -11,6 +9,7 @@ from app.repositories.tag import TagRepository
 from app.schemas.cabinet import CabinetCreateIn, CabinetGeoItem, CabinetListOut, CabinetOut, CabinetUpdateIn, SimInfoOut
 from app.schemas.tags import TagOut
 from app.schemas.pagination import PageOut, make_page
+from app.services import project_code_service
 from app.services.audit_service import AuditLogger
 
 
@@ -65,8 +64,8 @@ class CabinetService:
         cabinet = await self.repo.create(
             project_id=data.project_id,
             # код для QR самостоятельного добавления (см. Cabinet.unique_code) —
-            # у существующих ШУ проставлен миграцией 7c2e9a4f1d83, у новых — здесь
-            unique_code=secrets.token_urlsafe(18),
+            # Fernet-токен от object_number с тем же ключом и перцем, что у проектов
+            unique_code=project_code_service.encrypt_cabinet_code(data.object_number),
             type=await _resolve_type(self.session, data.type),
             object_number=data.object_number,
             description=data.description,

@@ -115,7 +115,7 @@ async def decode_project_code(
     payload: DecodeProjectCodeIn,
     _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
 ):
-    production_number = project_code_service.decrypt_project_code(payload.code)
+    production_number = project_code_service.decrypt_project_code(payload.parse_code())
     if production_number is None:
         raise HTTPException(status_code=400, detail="Код не удалось расшифровать — неверный или повреждён")
     return DecodeProjectCodeOut(production_number=production_number)

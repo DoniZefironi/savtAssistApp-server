@@ -48,6 +48,40 @@ def test_cabinet_code_parsed_from_any_format(raw, expected):
     assert AddCabinetByQrIn(qr_data=raw).parse_unique_code() == expected
 
 
+async def test_created_cabinet_gets_fernet_code_and_decodes_via_api(api, make_project, tokens):
+    from app.services import project_code_service
+
+    project = await make_project()
+    admin_headers = {"Authorization": f"Bearer {tokens['admin']}"}
+    op_headers = {"Authorization": f"Bearer {tokens['operator']}"}
+    user_headers = {"Authorization": f"Bearer {tokens['user']}"}
+
+    created = await api.post(
+        "/admin/cabinets",
+        json={"project_id": project.id, "type": "ШУ-18К", "object_number": "26_284-1"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201
+    code = created.json()["unique_code"]
+    assert project_code_service.decrypt_cabinet_code(code) == "26_284-1"
+
+    # Расшифровывается и чистый код, и полный URL из QR (доступно admin и operator, 403 для user)
+    for raw in (code, f"https://app.savt.by/add/cabinet/{code}", f"savt://cabinet/{code}"):
+        dec = await api.post("/admin/cabinets/decode-code", json={"code": raw}, headers=op_headers)
+        assert dec.status_code == 200 and dec.json() == {"object_number": "26_284-1"}
+
+    assert (await api.post("/admin/cabinets/decode-code", json={"code": "garbage"}, headers=op_headers)).status_code == 400
+    assert (await api.post("/admin/cabinets/decode-code", json={"code": code}, headers=user_headers)).status_code == 403
+
+    # И сам длинный Fernet-URL работает для добавления ШУ пользователем
+    linked = await api.post(
+        "/cabinets/add-by-qr",
+        json={"qr_data": f"https://app.savt.by/add/cabinet/{code}"},
+        headers=user_headers,
+    )
+    assert linked.status_code == 200 and linked.json()["status"] == "linked"
+
+
 # --- добавление ШУ по QR ---
 
 async def test_registered_drive_qr_and_current_qr_link_same_cabinet(api, make_user, make_cabinet, tokens):

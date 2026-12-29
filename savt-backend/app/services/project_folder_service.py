@@ -1,8 +1,10 @@
 import asyncio
 import io
 import logging
+import os
 import re
 import shutil
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -196,48 +198,100 @@ async def _ensure_cabinet_structure(root: Path, cabinet: Cabinet) -> None:
         await asyncio.to_thread(_save_cabinet_qr, root / "_Маркировка" / name, cabinet)
 
 
-def _save_cabinet_qr(directory: Path, cabinet: Cabinet) -> None:
+def _save_cabinet_qr(directory: Path, cabinet: Cabinet, *, overwrite: bool = False) -> bool:
     number = sanitize_folder_name(cabinet.object_number or "ШУ")
     owner = str(cabinet.id)
     dest = directory / f"QR_SAVTASSIST_{number}.png"
     fallback = directory / f"QR_SAVTASSIST_{number}_{owner}.png"
     legacy = directory / f"QR_SAVTASSIST_{owner}.png"
     owner_key = "savt_cabinet_id"
+    code_key = "savt_qr_code"
     image = None
+    written = False
+
+    def _render_with_meta() -> bytes:
+        nonlocal image
+        if image is None:
+            image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text(owner_key, owner)
+        if cabinet.unique_code:
+            metadata.add_text(code_key, cabinet.unique_code)
+        with Image.open(io.BytesIO(image)) as qr, io.BytesIO() as output:
+            qr.save(output, format="PNG", pnginfo=metadata)
+            return output.getvalue()
 
     for path in (dest, fallback):
         try:
             with Image.open(path) as existing:
                 if existing.info.get(owner_key) == owner:
+                    if not overwrite and existing.info.get(code_key) == cabinet.unique_code:
+                        break
+                    # Код ШУ обновился (или запрошена принудительная перезапись) —
+                    # атомарно обновляем свой PNG, не трогая чужие файлы
+                    _replace_qr_file(path, _render_with_meta())
+                    written = True
                     break
                 if path == legacy:
                     image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
                     if path.read_bytes() == image:
-                        return
+                        return False
             continue
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
             continue
 
-        if image is None:
-            image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
-        metadata = PngImagePlugin.PngInfo()
-        metadata.add_text(owner_key, owner)
-        with Image.open(io.BytesIO(image)) as qr, io.BytesIO() as output:
-            qr.save(output, format="PNG", pnginfo=metadata)
-            if not _write_new_qr_file(path, output.getvalue()):
-                continue
+        if not _write_new_qr_file(path, _render_with_meta()):
+            continue
+        written = True
         break
     else:
         logger.warning("Не удалось сохранить QR для ШУ %s: имена файлов заняты", cabinet.id)
-        return
+        return False
 
     if legacy not in (dest, fallback) and legacy.is_file():
         if image is None:
             image = generate_qr(addition_qr_url("cabinet", cabinet.unique_code))
         if legacy.read_bytes() == image:
             legacy.unlink(missing_ok=True)
+    return written
+
+
+def _replace_qr_file(path: Path, payload: bytes) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".qr_tmp_", suffix=".png")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+        os.replace(tmp_name, path)
+    except OSError:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+async def refresh_cabinet_qr_on_nas(
+    session: AsyncSession,
+    cabinet: Cabinet,
+    *,
+    ignore_sync_rules: bool = False,
+) -> bool:
+    """Обновляет PNG-файл QR-кода ШУ на NAS (если папка проекта существует).
+    Возвращает True, если файл на диске создан или перезаписан."""
+    if not cabinet.unique_code or cabinet.project_id is None or not settings.project_folders_root:
+        return False
+    project_repo = ProjectRepository(session)
+    project = await project_repo.get_by_id(cabinet.project_id)
+    if project is None or project.deleted_at is not None:
+        return False
+    if not ignore_sync_rules and not sync_allowed(project):
+        return False
+    root = await project_folder_path(project, project_repo)
+    if not await asyncio.to_thread(root.is_dir):
+        return False
+    name = cabinet.folder_name or _cabinet_folder_name(cabinet)
+    marking_dir = root / "_Маркировка" / name
+    await asyncio.to_thread(marking_dir.mkdir, parents=True, exist_ok=True)
+    return await asyncio.to_thread(_save_cabinet_qr, marking_dir, cabinet, overwrite=True)
 
 
 def _write_new_qr_file(path: Path, image: bytes) -> bool:

@@ -38,3 +38,16 @@ def decrypt_project_code(code: str) -> str | None:
     if not sep or pepper != settings.bitrix_project_code_pepper or not production_number:
         return None
     return production_number
+
+
+def encrypt_cabinet_code(object_number: str) -> str:
+    """Шифрует номер ШУ (например '26_284-1') в значение Cabinet.unique_code
+    тем же алгоритмом Fernet, ключом BITRIX_PROJECT_CODE_KEY и перцем
+    BITRIX_PROJECT_CODE_PEPPER, что и для проектов."""
+    return encrypt_project_code(object_number.strip())
+
+
+def decrypt_cabinet_code(code: str) -> str | None:
+    """Расшифровывает Cabinet.unique_code обратно в номер ШУ (object_number).
+    None — если код не расшифровался (неверный ключ, старый случайный токен или повреждён)."""
+    return decrypt_project_code(code)

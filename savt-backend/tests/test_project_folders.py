@@ -337,6 +337,12 @@ async def test_cabinet_subfolders_go_into_each_category(nas, monkeypatch):
     assert expected.read_bytes() == original
     assert (marking / "QR_SAVTASSIST_29_099_2.png").is_file()
 
+    # После перегенерации unique_code ШУ его собственный PNG обновляется, а чужой не трогается
+    cabinet.unique_code = "fernet-new-token"
+    await pfs._ensure_cabinet_structure(nas.root, cabinet)
+    assert expected.read_bytes() != original
+    assert generated[-1] == "https://app.test/add/cabinet/fernet-new-token"
+
 
 # --- зеркало документов ---
 

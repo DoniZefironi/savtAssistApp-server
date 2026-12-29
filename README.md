@@ -2657,7 +2657,7 @@ company_name                × 0.6
 ---
 
 ### POST `/admin/projects/decode-code`
-Расшифровать код проекта (`unique_code`, тот, что зашит в QR) обратно в номер проекта из Bitrix. Доступно администратору и оператору — нужно, когда на руках только код.
+Расшифровать код проекта (`unique_code`, тот, что зашит в QR — можно передать как чистый код, так и полную ссылку `/add/project/...` или `savt://project/...`) обратно в номер проекта из Bitrix. Доступно администратору и оператору — нужно, когда на руках только код.
 ```json
 { "code": "gAAAAABqxPz3aoGQpnGeQyAYAbitYX8UiSRIymQv..." }
 ```
@@ -2666,6 +2666,19 @@ company_name                × 0.6
 { "production_number": "26_138" }
 ```
 `400`, если код не удалось расшифровать (неверный или повреждён).
+
+---
+
+### POST `/admin/cabinets/decode-code`
+Расшифровать код ШУ (`Cabinet.unique_code` — чистый код либо полная ссылка `/add/cabinet/...` / `savt://cabinet/...`) обратно в номер объекта (`object_number`, например `"26_284-1"`). Работает на том же алгоритме Fernet, ключе `BITRIX_PROJECT_CODE_KEY` и перце `BITRIX_PROJECT_CODE_PEPPER`, что и коды проектов. Доступно администратору и оператору.
+```json
+{ "code": "gAAAAABqxPz3aoGQpnGeQyAYAbitYX8UiSRIymQv..." }
+```
+Ответ:
+```json
+{ "object_number": "26_284-1" }
+```
+`400`, если код не удалось расшифровать (неверный, повреждён или старый нешифрованный токен).
 
 ---
 
@@ -3026,7 +3039,12 @@ QR кодирует адрес публичной страницы: `{PUBLIC_BAS
 Генерирует QR-код ШУ для самостоятельного добавления в обход проекта (см.
 `POST /cabinets/add-by-qr` в разделе `cabinets`). Доступно админу и оператору.
 
-QR кодирует адрес публичной страницы: `{PUBLIC_BASE_URL}/add/cabinet/{unique_code}`
+QR кодирует адрес публичной страницы: `{PUBLIC_BASE_URL}/add/cabinet/{unique_code}`, где `unique_code` — Fernet-токен от `object_number` ШУ (тот же ключ `BITRIX_PROJECT_CODE_KEY` и перец `BITRIX_PROJECT_CODE_PEPPER`, что и у проектов). Для массовой перегенерации старых случайных кодов ШУ в БД и обновления `QR_SAVTASSIST_*.png` на NAS есть CLI-команда:
+```bash
+python -m app.cli regenerate-cabinet-qrs --dry-run
+python -m app.cli regenerate-cabinet-qrs
+```
+Дополнительные флаги: `--all` (перегенерировать даже уже зашифрованные), `--skip-nas` (только БД), `--nas-all` (обновить PNG на NAS даже для папок вне `PROJECT_FOLDERS_MODE=create_only`).
 
 Ответ: бинарный PNG (`image/png`). `404`, если ШУ не найден.
 

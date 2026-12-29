@@ -78,6 +78,63 @@ def _check_config() -> None:
     sys.exit(1)
 
 
+async def _regenerate_cabinet_qrs(
+    *, dry_run: bool = False, force_all: bool = False, skip_nas: bool = False, nas_all: bool = False,
+) -> None:
+    from app.models.cabinets import Cabinet
+    from app.services import project_code_service, project_folder_service
+
+    # Проверяем, что ключ настроен заранее — до начала прохода по БД
+    project_code_service.encrypt_cabinet_code("check")
+
+    total = updated_db = already_encrypted = skipped_empty = updated_nas = 0
+    to_refresh_ids: list[int] = []
+
+    async with AsyncSessionLocal() as session:
+        rows = (await session.execute(
+            select(Cabinet).where(Cabinet.deleted_at.is_(None)).order_by(Cabinet.id)
+        )).scalars().all()
+        total = len(rows)
+
+        for cabinet in rows:
+            number = (cabinet.object_number or "").strip()
+            if not number:
+                skipped_empty += 1
+                continue
+            current_decoded = (
+                project_code_service.decrypt_cabinet_code(cabinet.unique_code)
+                if cabinet.unique_code else None
+            )
+            if not force_all and current_decoded == number:
+                already_encrypted += 1
+                continue
+            updated_db += 1
+            to_refresh_ids.append(cabinet.id)
+            if not dry_run:
+                cabinet.unique_code = project_code_service.encrypt_cabinet_code(number)
+
+        if not dry_run and updated_db:
+            await session.commit()
+
+        if not dry_run and not skip_nas and to_refresh_ids:
+            refreshed_cabs = (await session.execute(
+                select(Cabinet).where(Cabinet.id.in_(to_refresh_ids)).order_by(Cabinet.id)
+            )).scalars().all()
+            for cabinet in refreshed_cabs:
+                if await project_folder_service.refresh_cabinet_qr_on_nas(
+                    session, cabinet, ignore_sync_rules=nas_all,
+                ):
+                    updated_nas += 1
+
+    mode = "DRY-RUN (ничего не изменено)" if dry_run else "Готово"
+    print(
+        f"{mode}: активных ШУ={total}, "
+        f"{'к перегенерации' if dry_run else 'обновлено в БД'}={updated_db}, "
+        f"уже зашифровано={already_encrypted}, без номера={skipped_empty}"
+        + ("" if dry_run or skip_nas else f", обновлено QR на NAS={updated_nas}")
+    )
+
+
 def main():
     usage = (
         "Использование:\n"
@@ -85,6 +142,7 @@ def main():
         "  python -m app.cli create-admin <login> <password> [full_name]\n"
         "  python -m app.cli create-operator <login> <password> [full_name]\n"
         "  python -m app.cli import-bitrix-deals\n"
+        "  python -m app.cli regenerate-cabinet-qrs [--dry-run] [--all] [--skip-nas] [--nas-all]\n"
         "  python -m app.cli check-config"
     )
 
@@ -100,6 +158,21 @@ def main():
 
     if command == "import-bitrix-deals":
         asyncio.run(_import_bitrix_deals())
+        return
+
+    if command == "regenerate-cabinet-qrs":
+        flags = set(sys.argv[2:])
+        allowed = {"--dry-run", "--all", "--skip-nas", "--nas-all"}
+        unknown = flags - allowed
+        if unknown:
+            print(f"Неизвестные флаги: {', '.join(sorted(unknown))}\n{usage}")
+            sys.exit(1)
+        asyncio.run(_regenerate_cabinet_qrs(
+            dry_run="--dry-run" in flags,
+            force_all="--all" in flags,
+            skip_nas="--skip-nas" in flags,
+            nas_all="--nas-all" in flags,
+        ))
         return
 
     role_map = {

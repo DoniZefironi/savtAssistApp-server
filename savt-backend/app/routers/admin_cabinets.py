@@ -1,13 +1,22 @@
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import RoleName
 from app.core.dependencies import get_role_from_token, get_session, require_role
 from app.models.user import User
-from app.schemas.cabinet import CabinetCreateIn, CabinetGeoItem, CabinetListOut, CabinetOut, CabinetUpdateIn
+from app.schemas.cabinet import (
+    CabinetCreateIn,
+    CabinetGeoItem,
+    CabinetListOut,
+    CabinetOut,
+    CabinetUpdateIn,
+    DecodeCabinetCodeIn,
+    DecodeCabinetCodeOut,
+)
 from app.schemas.pagination import PageOut
 from app.schemas.project import CabinetProjectPatchIn
 from app.schemas.tags import DocumentTagsIn
+from app.services import project_code_service
 from app.services.cabinet_service import CabinetService
 from app.services.project_service import ProjectService
 
@@ -47,6 +56,19 @@ async def list_cabinets(
         project_id=project_id,
         sort_by=sort_by, sort_order=sort_order, page=page, size=size,
     )
+
+# Расшифровать unique_code ШУ обратно в object_number (например "26_284-1").
+# Регистрируется ДО "/{cabinet_id}" — иначе "decode-code" словится как cabinet_id и упадёт в 422.
+@router.post("/decode-code", response_model=DecodeCabinetCodeOut)
+async def decode_cabinet_code(
+    payload: DecodeCabinetCodeIn,
+    _: User = Depends(require_role(RoleName.ADMIN, RoleName.OPERATOR)),
+):
+    object_number = project_code_service.decrypt_cabinet_code(payload.parse_code())
+    if object_number is None:
+        raise HTTPException(status_code=400, detail="Код не удалось расшифровать — неверный или повреждён")
+    return DecodeCabinetCodeOut(object_number=object_number)
+
 
 # Гео-данные всех ШУ — ДОЛЖЕН быть ДО /{cabinet_id}
 @router.get("/geo", response_model=list[CabinetGeoItem])

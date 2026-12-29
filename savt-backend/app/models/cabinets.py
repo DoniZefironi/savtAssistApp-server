@@ -20,10 +20,9 @@ class Cabinet(Base):
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
     # код для QR самостоятельного добавления ШУ (см. POST /cabinets/add-by-qr) —
-    # случайный токен, не связан с object_number: в отличие от Project.unique_code
-    # (Fernet от номера сделки Bitrix), у ШУ нет внешнего источника номера для
-    # обратимого шифрования, поэтому просто непрозрачный случайный код
-    unique_code: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
+    # Fernet-токен от object_number (например "26_284-1"), тот же принцип, ключ
+    # и перец, что и у Project.unique_code (см. app/services/project_code_service.py)
+    unique_code: Mapped[str | None] = mapped_column(String(300), unique=True, nullable=True, index=True)
     legacy_qr_url: Mapped[str | None] = mapped_column(String(200))
     # модель ШУ
     type: Mapped[str] = mapped_column(String(100), index=True)

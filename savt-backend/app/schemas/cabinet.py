@@ -181,7 +181,7 @@ class AddByPhotoOut(BaseModel):
 
 
 class AddCabinetByQrIn(BaseModel):
-    qr_data: str = Field(..., min_length=1, max_length=200)
+    qr_data: str = Field(..., min_length=1, max_length=400)
 
     def parse_unique_code(self) -> str:
         # см. AddProjectByQrIn.parse_unique_code — та же логика, два формата
@@ -195,3 +195,14 @@ class AddCabinetByQrIn(BaseModel):
 class AddCabinetByQrOut(BaseModel):
     status: str
     message: str
+
+
+class DecodeCabinetCodeIn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=400)
+
+    def parse_code(self) -> str:
+        return AddCabinetByQrIn(qr_data=self.code).parse_unique_code()
+
+
+class DecodeCabinetCodeOut(BaseModel):
+    object_number: str
