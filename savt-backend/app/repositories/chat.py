@@ -373,6 +373,8 @@ class MessageRepository:
 
     async def mark_read(self, chat: Chat, reader_id: int) -> list[int]:
         from sqlalchemy import update
+        from sqlalchemy.orm.attributes import set_committed_value
+
         is_owner = reader_id == chat.user_id
         if is_owner:
             sender_cond = Message.sender_id != chat.user_id
@@ -391,12 +393,17 @@ class MessageRepository:
             )
             .values(is_read=True)
             .returning(Message.id)
+            .execution_options(synchronize_session=False)
         )
         message_ids = list(result.scalars().all())
         if message_ids:
             new_cursor = max(message_ids)
             if is_owner:
-                await self.session.execute(
+                # synchronize_session=False обязателен: без него UPDATE с SQL-выражением
+                # func.greatest(...) помечает атрибут ORM-объекта chat как expired, и
+                # любое последующее обращение к chat.user_last_read_message_id в async-
+                # сессии падает с MissingGreenlet (500).
+                updated_cursor = (await self.session.execute(
                     update(Chat)
                     .where(Chat.id == chat.id)
                     .values(
@@ -404,11 +411,13 @@ class MessageRepository:
                             func.coalesce(Chat.user_last_read_message_id, 0), new_cursor,
                         )
                     )
-                )
-                if (chat.user_last_read_message_id or 0) < new_cursor:
-                    chat.user_last_read_message_id = new_cursor
+                    .returning(Chat.user_last_read_message_id)
+                    .execution_options(synchronize_session=False)
+                )).scalar_one_or_none()
+                if updated_cursor is not None:
+                    set_committed_value(chat, "user_last_read_message_id", updated_cursor)
             else:
-                await self.session.execute(
+                updated_cursor = (await self.session.execute(
                     update(Chat)
                     .where(Chat.id == chat.id)
                     .values(
@@ -416,9 +425,11 @@ class MessageRepository:
                             func.coalesce(Chat.staff_last_read_message_id, 0), new_cursor,
                         )
                     )
-                )
-                if (chat.staff_last_read_message_id or 0) < new_cursor:
-                    chat.staff_last_read_message_id = new_cursor
+                    .returning(Chat.staff_last_read_message_id)
+                    .execution_options(synchronize_session=False)
+                )).scalar_one_or_none()
+                if updated_cursor is not None:
+                    set_committed_value(chat, "staff_last_read_message_id", updated_cursor)
         return message_ids
 
     async def add_attachment(self, message_id: int, att_data: dict) -> MessageAttachment:

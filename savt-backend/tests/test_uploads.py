@@ -153,8 +153,21 @@ async def test_saving_a_file_does_not_block_the_event_loop(storage, monkeypatch)
 
 async def test_voice_accepts_only_audio_formats(storage):
     url = await upload_service.save_voice(_upload("v.webm", "audio/webm", b"voice"))
-
     assert url.startswith("/static/voices/") and url.endswith(".webm")
+
+    # Браузеры (MediaRecorder) и мобильные клиенты часто дописывают кодек или присылают m4a/amr/3gpp
+    for ctype, expected_ext in (
+        ("audio/webm;codecs=opus", ".webm"),
+        ("audio/ogg; codecs=opus", ".ogg"),
+        ("AUDIO/MP4; codecs=mp4a.40.2", ".m4a"),
+        ("audio/m4a", ".m4a"),
+        ("audio/opus", ".opus"),
+        ("audio/3gpp", ".3gp"),
+        ("audio/amr", ".amr"),
+    ):
+        u = await upload_service.save_voice(_upload("v", ctype, b"voice"))
+        assert u.startswith("/static/voices/") and u.endswith(expected_ext), (ctype, u)
+
     with pytest.raises(HTTPException) as err:
         await upload_service.save_voice(_upload("v.txt", "text/plain"))
     assert err.value.status_code == 415

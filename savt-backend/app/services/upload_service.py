@@ -1,6 +1,8 @@
 import asyncio
+import logging
 import re
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +13,7 @@ from app.config import settings
 from app.core.constants import STAFF_ROLE_NAMES
 from app.services import antivirus_service
 
+logger = logging.getLogger(__name__)
 UPLOAD_ROOT = Path("/code/uploads")
 
 # Расширение попадает в имя файла на диске и в публичный URL —
@@ -65,13 +68,19 @@ _ATTACHMENT_TYPES: dict[str, tuple[str, str]] = {
 
 _VOICE_TYPES: dict[str, str] = {
     "audio/ogg":   "ogg",
+    "audio/opus":  "opus",
     "audio/mpeg":  "mp3",
     "audio/mp4":   "m4a",
+    "audio/m4a":   "m4a",
+    "audio/x-m4a": "m4a",
     "audio/wav":   "wav",
+    "audio/x-wav": "wav",
     "audio/webm":  "webm",
     "video/webm":  "webm",   # Chrome иногда отдаёт video/webm для записи голоса
     "audio/aac":   "aac",
-    "audio/x-m4a": "m4a",
+    "audio/x-aac": "aac",
+    "audio/3gpp":  "3gp",
+    "audio/amr":   "amr",
 }
 
 # doc_type определяется автоматически по mime-типу
@@ -148,7 +157,7 @@ async def save_attachment(file: UploadFile, max_size: int | None = None) -> str:
 async def save_attachment_with_meta(file: UploadFile, max_size: int | None = None) -> FileInfo:
     """max_size — предел для этого файла (см. attachment_limit_for); без него действует общий
     потолок MAX_ATTACHMENT_SIZE, так загружают документы и вложения базы знаний сотрудники."""
-    mime = file.content_type or "application/octet-stream"
+    mime = (file.content_type or "application/octet-stream").split(";", 1)[0].strip().lower() or "application/octet-stream"
     if mime in _ATTACHMENT_TYPES:
         folder, ext = _ATTACHMENT_TYPES[mime]
     elif mime.startswith("image/"):
@@ -181,7 +190,8 @@ async def save_voice(file: UploadFile) -> str:
 
 async def save_voice_with_meta(file: UploadFile) -> tuple[str, int]:
     """Возвращает ссылку на сохранённое голосовое и его размер в байтах."""
-    mime = file.content_type or ""
+    # Отрезаем параметры вроде "; codecs=opus" и нормализуем регистр
+    mime = (file.content_type or "").split(";", 1)[0].strip().lower()
     if mime not in _VOICE_TYPES:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -271,10 +281,19 @@ async def _save(file: UploadFile, folder: str, ext: str, max_size: int) -> tuple
     filename = f"{uuid.uuid4().hex}.{_sanitize_ext(ext)}"
     path = UPLOAD_ROOT / folder / filename
 
+    t0 = time.monotonic()
     try:
         size = await asyncio.to_thread(_copy_limited, file.file, path, max_size)
+        t_copy = time.monotonic()
         # Заражённый файл (или отказ при недоступном антивирусе) стирается тем же except ниже
         await antivirus_service.ensure_clean(path)
+        t_scan = time.monotonic()
+        total_ms = (t_scan - t0) * 1000
+        if total_ms >= 1500:
+            logger.info(
+                "Медленная загрузка %s (%d байт): copy=%.0fms clamav=%.0fms total=%.0fms",
+                filename, size, (t_copy - t0) * 1000, (t_scan - t_copy) * 1000, total_ms,
+            )
     except Exception:
         await asyncio.to_thread(path.unlink, True)
         raise
