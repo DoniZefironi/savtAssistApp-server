@@ -319,9 +319,21 @@ def test_delete_removes_only_files_inside_the_upload_root(storage, tmp_path):
 # --- перекодирование голоса ---
 
 def test_transcoding_returns_ffmpeg_output(monkeypatch):
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"OggS"))
+    seen_path: list[Path] = []
+
+    def fake_run(cmd, **kw):
+        # Вход должен идти через seekable-файл (для .m4a с moov в конце), а не через pipe:0
+        in_arg = cmd[cmd.index("-i") + 1]
+        assert in_arg != "pipe:0"
+        p = Path(in_arg)
+        assert p.read_bytes() == b"raw"
+        seen_path.append(p)
+        return SimpleNamespace(returncode=0, stdout=b"OggS")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
     assert upload_service.transcode_to_ogg_opus(b"raw") == b"OggS"
+    assert seen_path and not seen_path[0].exists()
 
 
 @pytest.mark.parametrize("failure", ["bad-format", "empty", "timeout"])

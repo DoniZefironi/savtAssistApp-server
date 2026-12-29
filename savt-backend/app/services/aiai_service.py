@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import ipaddress
+import logging
 import math
 import wave
 
@@ -9,6 +10,8 @@ import httpx
 
 from app.config import settings
 from app.models.embedding import EMBEDDING_DIM
+
+logger = logging.getLogger(__name__)
 
 
 def _is_local_host(host: str) -> bool:
@@ -44,6 +47,7 @@ async def _post(client: httpx.AsyncClient, path: str, **kwargs) -> dict:
     except httpx.RequestError:
         raise RuntimeError("Не удалось получить ответ AIAI.BY") from None
     if not response.is_success:
+        logger.warning("AIAI.BY %s вернул HTTP %s: %s", path, response.status_code, response.text[:300])
         raise RuntimeError(f"AIAI.BY вернул HTTP {response.status_code}")
     try:
         data = response.json()

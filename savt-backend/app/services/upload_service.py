@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import subprocess
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -28,16 +29,20 @@ def _sanitize_ext(ext: str) -> str:
 
 def transcode_to_ogg_opus(audio_bytes: bytes) -> bytes:
     """Перекодирует голосовое (любой контейнер/кодек — webm/m4a/aac/wav/ogg/mp3)
-    в OGG/Opus через ffmpeg. Yandex SpeechKit принимает oggopus гарантированно,
-    в отличие от попыток угадать формат по расширению присланного файла."""
+    в OGG/Opus через ffmpeg. Вход передаём через временный файл, а не pipe:0:
+    у .m4a/.mp4/.3gp с мобильных устройств атом moov часто лежит в конце файла,
+    и без seek по входу ffmpeg выдаёт пустой OGG-заголовок (~350 байт) без звука."""
+    tmp_path: Path | None = None
     try:
+        with tempfile.NamedTemporaryFile(suffix=".audio", delete=False) as tmp:
+            tmp.write(audio_bytes)
+            tmp_path = Path(tmp.name)
         result = subprocess.run(
             [
                 "ffmpeg", "-hide_banner", "-loglevel", "error",
-                "-i", "pipe:0",
+                "-i", str(tmp_path),
                 "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-f", "ogg", "pipe:1",
             ],
-            input=audio_bytes,
             capture_output=True,
             timeout=60,
         )
@@ -46,6 +51,9 @@ def transcode_to_ogg_opus(audio_bytes: bytes) -> bytes:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Не удалось обработать аудиофайл: превышено время обработки",
         )
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
     if result.returncode != 0 or not result.stdout:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
