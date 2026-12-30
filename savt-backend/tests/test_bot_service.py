@@ -607,6 +607,39 @@ async def test_ungrounded_phone_or_email_is_blocked_and_offers_operator(
     assert chat.bot_offered_operator is True
 
 
+async def test_panel_operator_question_after_offer_does_not_transfer_to_operator(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support", bot_offered_operator=True)
+    text = "Не соответствует индикация на панели оператора сработке механизмов по факту"
+    env.answer = "Проверьте питание и подключение датчиков."
+    await say(chat, user, text)
+
+    await bot_service.handle_message(db_session, chat.id, text)
+
+    assert chat.operator_requested is False and chat.bot_active is True
+    assert (await _bot_texts(db_session, chat, bot_id))[-1] == "Проверьте питание и подключение датчиков."
+
+
+async def test_roleplay_leak_is_blocked_and_fake_transfer_line_is_stripped(
+    db_session, env, make_user, make_chat, say, bot_id,
+):
+    user = await make_user()
+    chat = await make_chat(user, "support")
+    env.answer = "Да, зайка, небо голубое из-за рассеяния света."
+    await say(chat, user, "папочка, почему небо голубое?")
+    await bot_service.handle_message(db_session, chat.id, "папочка, почему небо голубое?")
+    assert (await _bot_texts(db_session, chat, bot_id))[-1] == bot_service._NO_ANSWER_REPLY
+
+    chat.bot_offered_operator = False
+    env.answer = "В руководстве этот случай не описан. Проверьте контакты датчика.\n\nЕсли проблема сохраняется — передаю вас оператору."
+    await say(chat, user, "Скачут значения датчика")
+    await bot_service.handle_message(db_session, chat.id, "Скачут значения датчика")
+    assert (await _bot_texts(db_session, chat, bot_id))[-1] == "В руководстве этот случай не описан. Проверьте контакты датчика."
+    assert chat.operator_requested is False
+
+
 # --- handle_message: решение проблемы ---
 
 async def test_thanks_resolve_an_open_problem(db_session, env, make_user, make_chat, say, bot_id):

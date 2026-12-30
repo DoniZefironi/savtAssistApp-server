@@ -133,6 +133,23 @@ def test_explicit_request_no_operator_words_at_all():
     assert _explicit_operator_request("у меня не работает АСУ") is False
 
 
+@pytest.mark.parametrize("text", [
+    "Не соответствует индикация на панели оператора сработке механизмов по факту",
+    "Какой пароль у оператора?",
+    "Какие права у уровня доступа оператора?",
+    "Завис экран оператора на шкафу",
+])
+def test_technical_operator_terms_are_not_operator_requests(text):
+    assert _explicit_operator_request(text) is False
+    assert _operator_intent(text) is None
+
+
+def test_panel_question_combined_with_real_operator_request_is_detected():
+    text = "На панели оператора ошибка, позовите оператора"
+    assert _explicit_operator_request(text) is True
+    assert _is_bare_operator_request(text) is False
+
+
 # --- _is_bare_operator_request: просьба без реального вопроса ---
 
 def test_bare_request_pure_filler_and_operator_words():
@@ -162,6 +179,7 @@ def test_not_bare_when_real_content_present():
     "Здрасьте, ты тут?",
     "Ася, ты на связи?",
     "Хай, есть вопрос",
+    "халло",
     "Подскажите, пожалуйста",
     "Нужна помощь",
     "Алло, кто тут?",
